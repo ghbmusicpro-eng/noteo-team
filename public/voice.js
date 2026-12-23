@@ -1,7 +1,6 @@
 // ============================================================
 // LES VOIX : faire parler les agents, écouter le patron.
-// Par défaut tout passe par le navigateur : gratuit, sans compte et sans clé (les plus naturelles sont dans Edge).
-// Si une clé Google est installée sur Vercel, les voix « Chirp 3 HD » s'ajoutent et marchent partout (api/voice.js).
+// Tout passe par le navigateur : gratuit, sans compte et sans clé (les voix les plus naturelles sont dans Edge).
 // ============================================================
 
 // Voix par défaut de chacun : [prénom de la voix Microsoft, vitesse, hauteur]
@@ -33,17 +32,10 @@ const IS_EDGE = /\bEdg\//.test(navigator.userAgent);
 const noAccents = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 // === CHOIX DES VOIX ===
-const GOOGLE = {
-  women: ['Aoede', 'Kore', 'Leda', 'Zephyr', 'Despina', 'Callirrhoe', 'Autonoe', 'Sulafat', 'Laomedeia', 'Vindemiatrix', 'Achernar', 'Erinome', 'Gacrux', 'Pulcherrima'],
-  men: ['Charon', 'Orus', 'Iapetus', 'Puck', 'Enceladus', 'Umbriel', 'Algieba', 'Schedar', 'Fenrir', 'Achird', 'Sadaltager', 'Algenib', 'Alnilam', 'Rasalgethi', 'Sadachbia', 'Zubenelgenubi']
-};
-const googleVoices = Object.entries(GOOGLE).flatMap(([group, names]) => names.map(n => ({ name: `fr-FR-Chirp3-HD-${n}`, lang: 'fr-FR', google: n, man: group === 'men' })));
-let googleReady = false; // vrai quand le serveur a une clé Google
-
-const isNatural = v => Boolean(v.google) || /natural/i.test(v.name);
-const isMan = v => (v.google ? v.man : /remy|henri|gerard|fabrice|antoine|\bjean\b|thierry|\bpaul\b|claude|thomas|nicolas|jacques|francais [35] /.test(noAccents(v.name) + ' '));
-const quality = v => (v.google ? 3 : isNatural(v) ? 2 : /google/i.test(v.name) ? 1 : 0);
-const frenchVoices = () => [...(googleReady ? googleVoices : []), ...(synth ? synth.getVoices() : [])]
+const isNatural = v => /natural/i.test(v.name);
+const isMan = v => /remy|henri|gerard|fabrice|antoine|\bjean\b|thierry|\bpaul\b|claude|thomas|nicolas|jacques|francais [35] /.test(noAccents(v.name) + ' ');
+const quality = v => (isNatural(v) ? 2 : /google/i.test(v.name) ? 1 : 0);
+const frenchVoices = () => (synth ? synth.getVoices() : [])
   .filter(v => /^fr/i.test(v.lang || ''))
   .sort((a, b) => quality(b) - quality(a) || !/fr$/i.test(a.lang) - !/fr$/i.test(b.lang)); // les plus naturelles, puis celles de France
 const hasNaturalVoices = () => frenchVoices().some(isNatural);
@@ -59,10 +51,8 @@ function chooseVoice(id, change) {
 function voiceFor(id) {
   const [first, rate, pitch] = DEFAULT_VOICES[id] || ['Vivienne', 1, 1];
   const mine = chosen[id] || {}, list = frenchVoices();
-  const people = MEN.includes(id) ? MEN : WOMEN, cloud = GOOGLE[people === MEN ? 'men' : 'women'][people.indexOf(id)];
   let voice = list.find(v => v.name === mine.name)
-    || list.find(v => v.google && v.google === cloud)
-    || list.find(v => !v.google && isNatural(v) && noAccents(v.name).includes(first.toLowerCase()));
+    || list.find(v => isNatural(v) && noAccents(v.name).includes(first.toLowerCase()));
   let tone = pitch;
   if (!voice && list.length) {
     // Autre navigateur : on répartit les voix disponibles, et on joue sur la hauteur quand il en manque.
@@ -77,7 +67,6 @@ function voiceFor(id) {
 const COUNTRY = { 'fr-fr': 'France', 'fr-ca': 'Québec', 'fr-be': 'Belgique', 'fr-ch': 'Suisse' };
 const PRETTY = { Remy: 'Rémy', Gerard: 'Gérard', Eloise: 'Éloïse (enfant)' };
 function voiceLabel(v) {
-  if (v.google) return `${v.google}, Google`;
   const name = v.name.replace(/^Microsoft\s+/, '').replace(/Multilingual/, '').replace(/\s+(Online|\(Natural\)|-\s).*$/, '').trim();
   return `${PRETTY[name] || name}, ${COUNTRY[v.lang.toLowerCase().replace('_', '-')] || v.lang}${quality(v) ? '' : ' (robotique)'}`;
 }
@@ -106,59 +95,46 @@ function speechParts(text, max) {
   return parts;
 }
 
-let speechRun = 0, endUtterance = null, utterance = null;
+let speechRun = 0, endUtterance = null, utterance = null, wake = () => {};
 
-// Dit le texte avec la voix de l'agent. Renvoie true si tout a été dit, false si on l'a coupé.
-async function sayAloud(id, text) {
+// Dit un texte qui est peut-être encore en train de s'écrire : chaque phrase part dès qu'elle est complète.
+//   feed(texte, fini) : tout ce qui est écrit pour l'instant
+//   done              : true si tout a été dit, false si on l'a coupé
+//   onSay(phrases)    : appelé juste avant de les dire, peut faire attendre. silent() : vrai si le patron a coupé le son
+function speakLive(id, { onSay = () => {}, silent = () => false } = {}) {
   stopSpeaking();
-  const run = speechRun, words = forSpeech(text);
-  let setting = voiceFor(id);
-  if (setting.voice?.google) {
-    try { return await sayWithGoogle(words, setting, run); }
-    catch (e) {
-      if (run !== speechRun) return false;
-      console.warn('Voix Google indisponible, on continue avec celle du navigateur :', e.message);
-      googleReady = false;
-      redrawVoices();
-      setting = voiceFor(id);
+  const run = speechRun;
+  let text = '', over = false, at = 0;
+  async function talk() {
+    for (;;) {
+      const rest = forSpeech(text).slice(at);
+      const ready = over ? rest : /^[\s\S]*[.!?…]["»)]*\s/.exec(rest)?.[0] || '';
+      if (ready) {
+        at += ready.length;
+        const words = ready.trim(), setting = voiceFor(id);
+        if (!/[\p{L}\p{N}]/u.test(words)) continue; // rien à dire, juste de la ponctuation
+        await onSay(words);
+        if (run !== speechRun) return false;
+        for (const part of speechParts(words, setting.voice && isNatural(setting.voice) ? 450 : 170)) {
+          if (synth && !silent()) await utter(part, setting);
+          else await new Promise(done => setTimeout(done, 300));
+          if (run !== speechRun) return false;
+        }
+      } else if (over) return true;
+      else {
+        await new Promise(done => { wake = done; });
+        if (run !== speechRun) return false;
+      }
     }
   }
-  if (!synth) return true;
-  for (const part of speechParts(words, setting.voice && isNatural(setting.voice) ? 450 : 170)) {
-    await utter(part, setting);
-    if (run !== speechRun) return false;
-  }
-  return true;
+  return { done: talk(), feed(now, end) { text = now; over = over || Boolean(end); if (run === speechRun) wake(); } };
 }
 
-async function sayWithGoogle(words, { voice, rate }, run) {
-  const parts = speechParts(words, 450);
-  const load = part => {
-    const sound = fetch('/api/voice', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ text: part, voice: voice.name, rate }) })
-      .then(async r => { if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || `erreur ${r.status}`); return URL.createObjectURL(await r.blob()); });
-    sound.catch(() => {}); // l'erreur est traitée au moment de jouer ce morceau
-    return sound;
-  };
-  let next = parts.length ? load(parts[0]) : null;
-  for (let i = 0; i < parts.length; i++) {
-    const url = await next;
-    if (run !== speechRun) return false;
-    next = parts[i + 1] ? load(parts[i + 1]) : null; // on prépare la suite pendant la lecture : pas de blanc
-    await playSound(url);
-    if (run !== speechRun) return false;
-  }
-  return true;
-}
-
-function playSound(url) {
-  return new Promise((resolve, reject) => {
-    const audio = new Audio(url);
-    const end = () => { endUtterance = null; audio.pause(); URL.revokeObjectURL(url); resolve(); };
-    endUtterance = end;
-    audio.onended = end;
-    audio.onerror = () => { endUtterance = null; reject(new Error('son illisible')); };
-    audio.play().catch(e => { if (endUtterance === end) { endUtterance = null; reject(e); } });
-  });
+// Dit un texte déjà complet.
+function sayAloud(id, text) {
+  const line = speakLive(id);
+  line.feed(text, true);
+  return line.done;
 }
 
 function utter(text, { voice, rate, pitch }) {
@@ -180,53 +156,134 @@ function utter(text, { voice, rate, pitch }) {
 function stopSpeaking() {
   speechRun++;
   const end = endUtterance;
-  if (synth) synth.cancel();
+  if (synth && (end || synth.speaking || synth.pending)) synth.cancel(); // annuler à vide ferait perdre la phrase suivante
   if (end) end();
+  wake();
 }
 
 // === ÉCOUTER ===
+// Pendant un appel, le micro reste ouvert, même quand un agent parle : c'est ce qui permet de lui couper la parole.
+//   onWords(texte, fini) : ce que le micro a compris depuis le dernier restartEar()
+//   onFail(raison)       : impossible d'écouter
 const Listener = window.SpeechRecognition || window.webkitSpeechRecognition;
-const PAUSE = 1500; // silence qui veut dire « j'ai fini de parler »
 let ear = null;
 
-function stopListening() {
-  if (!ear) return;
-  const { r, timer } = ear;
-  clearTimeout(timer);
+function openEar(handlers) {
+  closeEar();
+  ear = { ...handlers, quick: 0, kept: '', text: '' };
+  if (Listener) startEar(ear);
+  else failEar('absent');
+}
+
+function closeEar() {
+  const me = ear;
   ear = null;
-  r.onresult = r.onend = r.onerror = null;
+  closeMeter();
+  if (me) hushEar(me);
+}
+
+// Repart d'une page blanche : tout ce qui a été entendu avant est oublié.
+function restartEar() {
+  if (!ear) return;
+  hushEar(ear);
+  ear.kept = ear.text = '';
+  startEar(ear);
+}
+
+function hushEar(me) {
+  clearTimeout(me.wait);
+  const r = me.r;
+  if (!r) return;
+  r.onresult = r.onend = r.onerror = r.onaudiostart = null;
   try { r.abort(); } catch { /* déjà arrêté */ }
 }
 
-// Écoute une prise de parole : onPartial au fil des mots, onText à la fin, onFail(raison) si c'est impossible.
-function startListening({ onPartial, onText, onFail }, quickEnds = 0) {
-  stopListening();
-  if (!Listener) return onFail('absent');
-  const r = new Listener(), me = ear = { r, timer: 0 }, started = Date.now();
-  let text = '', problem = '';
+function failEar(why) {
+  const { onFail } = ear;
+  closeEar();
+  onFail(why);
+}
+
+function startEar(me) {
+  const r = me.r = new Listener(), started = Date.now();
+  let problem = '';
   r.lang = 'fr-FR';
   r.continuous = true;
   r.interimResults = true;
-  const done = () => { stopListening(); onText(text.trim()); };
   r.onresult = event => {
-    text = Array.from(event.results, x => x[0].transcript).join('');
-    onPartial(text);
-    clearTimeout(me.timer);
-    if (text.trim()) me.timer = setTimeout(done, PAUSE);
+    const list = Array.from(event.results);
+    me.quick = 0;
+    me.text = [me.kept, ...list.map(x => x[0].transcript)].join(' ').replace(/\s+/g, ' ').trim();
+    me.onWords(me.text, list.at(-1)?.isFinal === true);
   };
+  r.onaudiostart = openMeter; // le micro est autorisé
   r.onerror = event => { problem = event.error; };
   r.onend = () => {
-    if (ear !== me) return;
-    if (text.trim()) return done();
-    stopListening();
-    if (/not-allowed|service-not-allowed/.test(problem)) return onFail('refus');
-    if (problem === 'audio-capture') return onFail('micro');
+    if (ear !== me || me.r !== r) return;
+    if (/not-allowed|service-not-allowed/.test(problem)) return failEar('refus');
+    if (problem === 'audio-capture') return failEar('micro');
     // Le navigateur s'arrête tout seul après un silence : on relance, sauf s'il échoue aussitôt plusieurs fois.
-    const quick = Date.now() - started < 1000 ? quickEnds + 1 : 0;
-    if (quick >= 3 || problem === 'language-not-supported') return onFail('panne');
-    ear = { r, timer: setTimeout(() => startListening({ onPartial, onText, onFail }, quick), 250) };
+    me.quick = Date.now() - started < 1000 ? me.quick + 1 : 0;
+    if (me.quick >= 4 || problem === 'language-not-supported') return failEar('panne');
+    me.kept = me.text;
+    me.wait = setTimeout(() => { if (ear === me) startEar(me); }, 200);
   };
-  try { r.start(); } catch { stopListening(); onFail('panne'); }
+  try { r.start(); } catch { failEar('panne'); }
+}
+
+// Le niveau du micro dit tout de suite si quelqu'un parle, une demi-seconde avant que les mots arrivent.
+// Il sert à ne jamais laisser un agent commencer pendant que le patron parle.
+let meter = null, voiceAt = 0;
+const talkingNow = () => Date.now() - voiceAt < 350;
+
+async function openMeter() {
+  if (meter || /Android|iPhone|iPad/.test(navigator.userAgent)) return; // un téléphone ne prête son micro qu'une fois
+  const me = meter = {};
+  try {
+    me.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    if (meter !== me) return me.stream.getTracks().forEach(t => t.stop()); // raccroché entre-temps
+    me.sound = new AudioContext();
+    const probe = me.sound.createAnalyser(), wave = new Float32Array(1024), recent = [];
+    probe.fftSize = wave.length;
+    me.sound.createMediaStreamSource(me.stream).connect(probe);
+    me.timer = setInterval(() => {
+      probe.getFloatTimeDomainData(wave);
+      const level = Math.sqrt(wave.reduce((sum, x) => sum + x * x, 0) / wave.length);
+      recent.push(level);
+      if (recent.length > 100) recent.shift(); // cinq secondes
+      const noise = [...recent].sort((a, b) => a - b)[Math.floor(recent.length / 5)]; // bruit de fond de la pièce
+      if (level > Math.max(0.012, noise * 3.5)) voiceAt = Date.now();
+    }, 50);
+  } catch { /* niveau indisponible : les mots reconnus suffisent */ }
+}
+
+function closeMeter() {
+  const me = meter;
+  meter = null;
+  voiceAt = 0;
+  if (!me) return;
+  clearInterval(me.timer);
+  me.stream?.getTracks().forEach(t => t.stop());
+  me.sound?.close();
+}
+
+// Phrase manifestement pas finie : « je voudrais changer le… », « et donc… »
+const UNFINISHED = /(^|\s)(et|ou|mais|donc|car|que|dont|quand|pour|par|avec|sans|dans|sur|sous|chez|vers|entre|de|du|des|le|les|un|une|mon|ma|mes|tes|ses|notre|votre|leur|leurs|ce|cet|cette|ces|a|au|aux|je|euh|heu|hum|genre|parce|puis)$/;
+const isUnfinished = text => UNFINISHED.test(noAccents(text).replace(/[.…,\s]+$/, ''));
+
+// Quand un agent parle, le micro entend aussi sa voix dans les haut-parleurs. En comparant avec ce qu'il vient de dire,
+// on trouve où commencent les mots du patron : trois mots nouveaux presque à la suite, ou un seul s'il dit « stop », « attends »…
+// Renvoie la position dans le texte entendu, ou -1 si ce n'est que l'écho de l'agent.
+const STOP_WORDS = /^(stop|attends?|attendez|arretes?|arretez|pardon|excusez?|chut|taisez)$/;
+const tokens = text => Array.from(text.matchAll(/[\p{L}\p{N}]+/gu), m => ({ word: noAccents(m[0]), at: m.index, end: m.index + m[0].length }));
+function bossStart(heard, said) {
+  const own = new Set(tokens(said).map(t => t.word));
+  const roots = new Set([...own].filter(w => w.length > 4).map(w => w.slice(0, 4))); // « aigu » et « aigus »
+  const isNew = word => !own.has(word) && !(word.length > 4 && roots.has(word.slice(0, 4)));
+  const list = tokens(heard).filter(t => t.word.length > 2); // « je », « la », « un »… ne disent pas qui parle
+  const first = list.findIndex((t, i) => isNew(t.word) && (STOP_WORDS.test(t.word) || list.slice(i, i + 4).filter(x => isNew(x.word)).length > 2));
+  if (first < 0) return -1;
+  return first ? list[first - 1].end : 0; // juste après le dernier mot de l'agent
 }
 
 // === RÉGLAGE DES VOIX : une ligne par agent (profil, fenêtre « Voix », page d'essai) ===
@@ -280,6 +337,3 @@ function redrawVoices() {
   document.querySelectorAll('[data-edge-hint]').forEach(h => { h.hidden = hasNaturalVoices(); });
 }
 if (synth) synth.addEventListener?.('voiceschanged', redrawVoices);
-if (location.protocol.startsWith('http')) {
-  fetch('/api/voice').then(r => r.json()).then(d => { googleReady = d.ready === true; if (googleReady) redrawVoices(); }).catch(() => { /* pas de serveur : voix du navigateur */ });
-}

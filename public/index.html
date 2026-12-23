@@ -23,7 +23,9 @@
   <div class="side-actions">
    <button type="button" id="meetBtn" aria-label="Organiser une réunion">👥 <span>Réunion</span></button>
    <button type="button" id="voicesBtn" aria-label="Choisir les voix">🎙️ <span>Voix</span></button>
+   <button type="button" id="codeBtn" aria-label="Les changements du code">🔧 <span>Code</span></button>
   </div>
+  <p class="trouble" id="memoryTrouble" hidden>⚠️ Ce navigateur refuse d'enregistrer vos conversations. Elles disparaîtront à la fermeture.</p>
   <div class="sidebar-header"><h3>Équipe</h3></div>
   <div class="dept-list" id="deptList"></div>
  </div>
@@ -65,19 +67,46 @@
  <p class="hint" data-edge-hint hidden>Ces voix sont gratuites, ce sont celles de votre navigateur. Pour que chaque agent ait une voix bien à lui, ouvrez ce site dans Microsoft Edge.</p>
  <div class="voice-list" id="voiceList"></div>
 </dialog>
-<dialog class="room" id="room" aria-labelledby="roomTitle">
+<dialog class="room" id="room" aria-labelledby="roomTitle" tabindex="-1">
  <header><h2 id="roomTitle"></h2><span id="roomTime"></span></header>
- <div class="seats" id="roomPeople"></div>
- <div class="room-log" id="roomLog"></div>
- <div class="room-now"><p id="roomState" role="status"></p><p id="roomHeard"></p><p class="hint" id="roomNote" hidden></p><button type="button" id="roomCut" hidden>✋ Couper la parole</button></div>
- <form class="room-bar" id="roomForm"><input id="roomInput" placeholder="Parlez, ou écrivez ici…" autocomplete="off" aria-label="Votre message"><button type="submit" id="roomSend">Envoyer</button></form>
- <footer><button type="button" id="roomMic"></button><button type="button" id="roomSound"></button><button type="button" id="roomGo">💬 Laisser l'équipe discuter</button><button type="button" class="end" id="roomEnd"></button></footer>
+ <div class="stage">
+  <div class="tiles" id="roomPeople"></div>
+  <aside class="room-chat" id="roomChat" hidden>
+   <div class="room-log" id="roomLog"></div>
+   <form class="room-bar" id="roomForm"><input id="roomInput" placeholder="Écrivez ici…" autocomplete="off" aria-label="Votre message"><button type="submit" id="roomSend">Envoyer</button></form>
+  </aside>
+ </div>
+ <p class="hint" id="roomNote" hidden></p>
+ <p id="roomHeard"></p>
+ <p id="roomState" role="status"></p>
+ <footer class="dock">
+  <button type="button" id="roomMic"></button>
+  <button type="button" id="roomSound"></button>
+  <button type="button" id="roomWrite"></button>
+  <button type="button" id="roomCut"></button>
+  <button type="button" id="roomGo"></button>
+  <button type="button" id="roomEnd" class="end"></button>
+ </footer>
+</dialog>
+<dialog class="panel wide" id="codeBox" aria-labelledby="codeTitle">
+ <header><h2 id="codeTitle">Le code de Noteo</h2><button type="button" class="close" id="codeClose" aria-label="Fermer">✕</button></header>
+ <div id="codeBody"></div>
+</dialog>
+<dialog class="panel lock" id="lock" aria-labelledby="lockTitle">
+ <form id="lockForm">
+  <h2 id="lockTitle">Mot de passe</h2>
+  <p class="hint">C'est celui que vous avez mis sur Vercel, dans MOT_DE_PASSE. Ce navigateur le retiendra.</p>
+  <input type="password" id="lockInput" autocomplete="current-password" aria-label="Mot de passe" required>
+  <p class="wrong" id="lockError" hidden>Ce n'est pas le bon mot de passe.</p>
+  <button type="submit" class="primary">Entrer</button>
+ </form>
 </dialog>
 <div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <script src="/data.js"></script>
 <script src="/prompts.js"></script>
 <script src="/voice.js"></script>
 <script src="/logic.js"></script>
+<script src="/changes.js"></script>
 <script src="/room.js"></script>
 </body>
 </html>

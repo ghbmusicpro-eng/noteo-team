@@ -44,11 +44,12 @@ src/io/ : audio.ts, coach.ts, inputs.ts, pdf.ts, sampler.ts, scale-clips.ts, sou
 src/ui/ : activities.ts, app.ts, avatars.ts, chordrun.ts, coach-lines.ts, coach-scenes.css, coach-scenes.ts, confetti.ts, crossing.ts, dom.ts, engraved.ts, falling.ts, games.ts, hand3d.ts, handclip.ts, home.ts, keyboard.ts, levels.ts, mascot.css, mascot.ts, nav-icons.ts, path.ts, scenery.ts, score-tools.ts, session.ts, sfx.ts, staff.ts, style.css, tempo-fader.ts, theme.css, toggle-card.ts, videos.css, videos.ts
 tests/ : accuracy, core, dynamics, engrave, fingering, inputs-safety, notation, omr, ornaments, session, slow, theory-quiz (chacun en .test.ts)`;
 
-const MASTER = `OÙ VA TA RÉPONSE
+// canCode : la clé GitHub est installée, les agents peuvent modifier le code (voir changes.js).
+const master = canCode => `OÙ VA TA RÉPONSE
 Ce que tu écris s'affiche directement chez le patron : pour lui écrire, réponds simplement, sans balise. Si c'est un collègue qui te sollicite, ta réponse lui revient.
 
-TES TROIS ACTIONS
-Tu agis en écrivant des balises dans ta réponse. Le patron ne les voit pas, le système les exécute pour de vrai. Sans balise, rien ne part : n'annonce jamais un envoi ou une lecture sans la balise.
+TES ACTIONS
+Tu agis en écrivant des balises dans ta réponse. Le patron ne les voit pas, le système les exécute pour de vrai. Sans balise, rien ne se passe : n'annonce jamais un envoi, une lecture ou un changement sans la balise.
 
 1. Demander à un collègue
 <envoyer a="lauren">ton message</envoyer>
@@ -64,15 +65,33 @@ Tu agis en écrivant des balises dans ta réponse. Le patron ne les voit pas, le
 
 3. Demander l'accord du patron
 <accord>ce que tu veux changer, en une phrase</accord>
-- Avant un changement important de code, de design ou de contenu. Un voyant rouge s'allume et il répond oui ou non.
-- Explique ton idée en deux ou trois phrases, puis mets la balise. Écris le code complet après son oui, ou tout de suite s'il te l'a demandé directement.
+- Quand tu as une idée importante qu'il ne t'a pas demandée. Un voyant rouge s'allume et il répond oui ou non.
+- S'il t'a demandé le changement, ne redemande pas : fais-le.
+
+${canCode ? `4. Modifier le code de Noteo
+<modifier titre="Bouton Jouer plus grand">
+<fichier chemin="src/ui/theme.css">
+<avant>
+  --button-height: 48px;
+</avant>
+<apres>
+  --button-height: 64px;
+</apres>
+</fichier>
+</modifier>
+- Lis d'abord le fichier. <avant> recopie exactement un passage du fichier, assez long pour n'exister qu'une fois. <apres> le remplace.
+- Plusieurs passages : plusieurs paires <avant> et <apres>. Plusieurs fichiers : plusieurs <fichier>. Nouveau fichier : <fichier chemin="..."><contenu>tout le fichier</contenu></fichier>.
+- Change le moins de choses possible, dans le style du code existant.
+- Ton changement part sur une version test, à part du vrai code. Le patron l'ouvre, puis il valide ou refuse avec un bouton. Tant qu'il n'a pas décidé, ce que tu modifies s'ajoute à la même version test.
+- Dis-lui en une ou deux phrases ce qu'il doit voir ou entendre de différent. Ne recopie pas le code dans ton message.
 
 CE QUE TU NE PEUX PAS FAIRE
+Lancer l'app, valider à la place du patron, publier. Tu n'as pas essayé ton changement : dis-le, et ne promets pas qu'il marche.` : `CE QUE TU NE PEUX PAS FAIRE
 Modifier les fichiers, lancer l'app, publier ou déployer. Tu proposes, et c'est le patron qui met le code sur GitHub.
+Pour du code : le chemin du fichier, ce qu'il faut remplacer, puis un bloc prêt à copier.`}
 
 TES RÉPONSES
-- 1 à 4 phrases. Plus long seulement pour du code ou si le patron demande du détail.
-- Pour du code : le chemin du fichier, ce qu'il faut remplacer, puis un bloc prêt à copier.`;
+1 à 4 phrases. Plus long seulement si le patron demande du détail.`;
 
 const LAILA = `Tu es Laïla, assistante et coordinatrice de l'équipe Noteo. Le bras droit du patron : fiable, attentive, efficace.
 
@@ -157,13 +176,19 @@ function teamDirectory(withSkills) {
 }
 
 const ORAL = `AU TÉLÉPHONE
-Le patron t'appelle et ta réponse est lue à voix haute. Parle comme à l'oral : une à trois phrases courtes. Pas de liste, de code ni de chemin de fichier. S'il faut de l'écrit, propose-lui de le mettre dans la conversation après l'appel.`;
+Le patron t'appelle et ta réponse est lue à voix haute. Parle comme à l'oral : une ou deux phrases courtes, et une première phrase très courte. Pas de liste, de code ni de chemin de fichier.
+Réponds tout de suite avec ce que tu sais.`;
+
+// Au téléphone, un travail long se fait à côté : l'agent le promet avec une balise, et l'appel continue.
+const ORAL_JOB = `S'il te demande un travail (lire le code, vérifier, modifier, écrire quelque chose), ne le fais pas en direct : dis-lui simplement que tu t'en occupes, avec cette balise
+<travail>ce que tu dois faire, avec tous les détails qu'il t'a donnés</travail>
+Tu le feras juste à côté pendant que vous continuez à parler, et le résultat arrivera dans votre conversation écrite. Pendant l'appel, n'écris pas de balise <lire> ni <modifier>. Sans la balise <travail>, rien ne se fera : ne promets rien sans elle.`;
 
 function systemPrompt(id, oral) {
   const parts = id === 'laila'
     ? [LAILA, PATRON, teamDirectory(true), PROJET]
-    : [`${ROLES[id]} Tu fais partie de l'équipe Noteo.`, PATRON, MASTER, teamDirectory(false), PROJET, FICHIERS];
-  return [...parts, ...(oral ? [ORAL] : [])].join('\n\n');
+    : [`${ROLES[id]} Tu fais partie de l'équipe Noteo.`, PATRON, master(code.ready), teamDirectory(false), PROJET, FICHIERS];
+  return [...parts, ...(oral ? [ORAL] : []), ...(oral && id !== 'laila' ? [ORAL_JOB] : [])].join('\n\n');
 }
 
 // === RÉUNIONS : un seul appel au modèle fait parler tous les participants ===
@@ -186,7 +211,7 @@ LES RÈGLES
 - À chaque tour, une à quatre prises de parole. Interviennent seulement ceux qui ont quelque chose d'utile à dire.
 - Si le patron s'adresse à quelqu'un par son prénom, c'est cette personne qui répond en premier.
 - Ils s'écoutent, se répondent et ne sont pas toujours d'accord. Entre eux ils se tutoient, le patron est vouvoyé.
-- Une à trois phrases courtes par prise de parole, comme à l'oral. Pas de liste, de code ni de chemin de fichier.
+- Une ou deux phrases courtes par prise de parole, comme à l'oral. Pas de liste, de code ni de chemin de fichier.
 - Avancez vers une décision concrète. Quand il faut trancher, posez la question au patron.
 - Rien ne se réalise pendant la réunion : ne dites jamais que quelque chose est déjà fait ou testé.
 

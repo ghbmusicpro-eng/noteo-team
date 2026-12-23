@@ -6,8 +6,7 @@
   ],
   "routes": [
     { "src": "/api/chat", "dest": "/api/chat.js" },
-    { "src": "/api/voice", "dest": "/api/voice.js" },
-    { "src": "/api/models", "dest": "/api/models.js" },
+    { "src": "/api/code", "dest": "/api/code.js" },
     { "src": "/(.*)", "dest": "/public/$1" }
   ]
 }

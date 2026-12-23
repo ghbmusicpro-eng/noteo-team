@@ -1,6 +1,8 @@
 // Relais entre le site et le fournisseur de modèles.
-// Reçoit  : { model, system, messages, think }
-// Renvoie : { reply, model, usage } ou { error, code }
+// Reçoit  : { model, system, messages, think, stream }
+// Renvoie : { reply, model, usage } ou { error, code }.
+// Avec stream, le texte part au fil de l'eau : data: { t: "morceau" } puis data: { done: true }.
+import { allowed } from './code.js';
 
 // Si un modèle ne répond pas, on passe au suivant de la liste.
 const FALLBACKS = {
@@ -16,8 +18,9 @@ const NO_THINKING = {
   'claude-haiku-5-5': { type: 'disabled' }
 };
 
-const ATTEMPT_MS = 110000;
-const TOTAL_MS = 230000;
+const ATTEMPT_MS = 110000;       // discuter
+const ATTEMPT_THINK_MS = 230000; // écrire du code
+const TOTAL_MS = 285000;         // Vercel coupe à 300 secondes
 
 // Réglages à essayer, du plus économique au plus simple. Si le fournisseur en refuse un, on passe au suivant.
 // Le cache évite de repayer les consignes de l'agent à chaque message.
@@ -50,30 +53,57 @@ function errorCode(status, text) {
   return 'modele';
 }
 
-async function callOnce(baseUrl, apiKey, body, ms) {
+// Lit le flux du fournisseur et transmet chaque morceau de texte dès qu'il arrive.
+async function readStream(res, onText) {
+  const decoder = new TextDecoder();
+  const out = { status: 200, reply: '', error: 'réponse vide', usage: undefined, cut: false };
+  let buffer = '';
+  for await (const chunk of res.body) {
+    buffer = (buffer + decoder.decode(chunk, { stream: true })).replace(/\r\n/g, '\n');
+    for (let end; (end = buffer.indexOf('\n\n')) >= 0; buffer = buffer.slice(end + 2)) {
+      const line = buffer.slice(0, end).split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5)).join('');
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
+        out.reply += event.delta.text;
+        onText(event.delta.text);
+      } else if (event.type === 'message_start') out.usage = event.message?.usage;
+      else if (event.type === 'message_delta') out.cut = event.delta?.stop_reason === 'max_tokens';
+      else if (event.type === 'error') { out.status = 529; out.error = event.error?.message || 'flux interrompu'; }
+    }
+  }
+  return out;
+}
+
+let canStream = true; // devient faux si le fournisseur répond bien, mais pas au fil de l'eau
+
+async function callOnce(baseUrl, apiKey, body, ms, onText, flow) {
   const res = await fetch(`${baseUrl}/v1/messages`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify(body),
+    body: JSON.stringify(flow ? { ...body, stream: true } : body),
     signal: AbortSignal.timeout(ms)
   });
+  if (flow && res.ok && /event-stream/.test(res.headers.get('content-type') || '')) return readStream(res, onText);
   const raw = await res.text();
   let data = null;
   try { data = JSON.parse(raw); } catch { /* réponse non JSON : traitée comme une erreur plus bas */ }
   // La réponse peut commencer par un bloc de réflexion : on garde tous les blocs de texte, pas le premier bloc.
   const reply = (data?.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
+  if (onText && res.ok && reply) onText(reply); // réponse arrivée d'un bloc
   const error = data?.error?.message || (res.ok ? `réponse vide (${data?.stop_reason || 'sans raison'})` : raw.slice(0, 300));
   return { status: res.status, reply, error, usage: data?.usage, cut: data?.stop_reason === 'max_tokens' };
 }
 
 export default async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only', code: 'modele' });
+  if (!allowed(req)) return res.status(401).json({ error: 'mot de passe incorrect', code: 'acces' });
 
   const apiKey = process.env.ANTHROPIC_API_KEY || process.env.api;
   if (!apiKey) return res.status(500).json({ error: 'Clé API absente sur Vercel', code: 'cle' });
   const baseUrl = process.env.API_BASE_URL || 'https://api.anthropic.com';
 
-  const { model, system, messages, think } = req.body || {};
+  const { model, system, messages, think, stream } = req.body || {};
   const clean = cleanMessages(Array.isArray(messages) ? messages : []);
   if (!clean.length || clean[clean.length - 1].role !== 'user') {
     return res.status(400).json({ error: 'Aucun message à traiter', code: 'modele' });
@@ -83,7 +113,13 @@ export default async function handler(req, res) {
     ? [process.env.CLAUDE_MODEL]
     : FALLBACKS[model] || FALLBACKS['claude-haiku-5-5'];
   const start = Date.now();
-  let last = { status: 504, error: 'délai dépassé' };
+  let last = { status: 504, error: 'délai dépassé' }, open = false, mute = false; // mute : un flux est arrivé sans texte
+  const onText = !stream ? undefined : text => {
+    if (!open) res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'X-Accel-Buffering': 'no' });
+    open = true;
+    res.write(`data: ${JSON.stringify({ t: text })}\n\n`);
+  };
+  const finish = info => { res.write(`data: ${JSON.stringify(info)}\n\n`); return res.end(); };
 
   for (const name of models) {
     const variants = variantsFor(name, String(system || ''), think);
@@ -92,14 +128,20 @@ export default async function handler(req, res) {
     for (let i = goodVariant[key] || 0; i < variants.length; i++) {
       const left = TOTAL_MS - (Date.now() - start);
       if (left < 5000) break;
+      const flow = Boolean(stream) && canStream && !mute;
       try {
         last = await callOnce(baseUrl, apiKey, {
-          model: name, max_tokens: think ? 8000 : 4000, messages: clean, ...variants[i]
-        }, Math.min(ATTEMPT_MS, left));
+          model: name, max_tokens: think ? 16000 : stream ? 1200 : 4000, messages: clean, ...variants[i]
+        }, Math.min(think ? ATTEMPT_THINK_MS : ATTEMPT_MS, left), onText, flow);
       } catch (e) {
         last = { status: 504, error: `${name} : ${e.message}` };
+        if (open) return finish({ error: last.error, code: 'surcharge' });
         break;
       }
+      if (flow && !open && last.status === 200) mute = true;
+      if (open && mute) canStream = false;
+      // Une fois le premier mot envoyé, on ne peut plus changer de modèle : on termine avec ce qu'on a.
+      if (open) return finish(last.status === 200 ? { done: true, model: name, usage: last.usage, variant: i } : { error: last.error, code: 'surcharge' });
       if (last.status === 200 && last.reply) {
         if (refused) goodVariant[key] = i; // réglage non supporté : inutile de le retenter à chaque message
         return res.status(200).json({

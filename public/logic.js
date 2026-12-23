@@ -4,11 +4,11 @@
 //   2. Mémoire            6. Tours de parole et envois
 //   3. Statuts et alertes 7. Affichage
 //   4. Appel au modèle    8. Saisie, dictée, démarrage
-// Les prompts sont dans prompts.js, l'équipe et les photos dans data.js,
-// les voix dans voice.js, les appels et les réunions dans room.js.
+// Les prompts sont dans prompts.js, l'équipe et les photos dans data.js, les voix dans voice.js,
+// les changements du code de Noteo dans changes.js, les appels et les réunions dans room.js.
 // ============================================================
 
-const VERSION = 'v7';
+const VERSION = 'v8';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -25,44 +25,78 @@ const AGENT_MODELS = {
 // Garde-fous de dépense
 const MAX_PARALLEL = 5;        // appels en même temps
 const MAX_HISTORY = 20;        // messages relus à chaque réponse
-const MAX_READ_ROUNDS = 2;     // allers-retours de lecture par réponse
+const MAX_READ_ROUNDS = 3;     // allers-retours de lecture par réponse
+const MAX_FIXES = 2;           // corrections d'un changement de code qui ne s'applique pas
 const MAX_FILES = 4;           // fichiers par lecture
 const MAX_READ_CHARS = 100000; // caractères de code lus par réponse
 const MAX_COLLEAGUES = 4;      // collègues consultés par réponse
+const PAGE = 60;               // messages affichés d'un coup dans une conversation
 
-const REPO_RAW = 'https://raw.githubusercontent.com/ghbmusicpro-eng/project-noteo/HEAD/';
+const REPO_RAW = 'https://raw.githubusercontent.com/ghbmusicpro-eng/project-noteo/';
 
-// === 2. MÉMOIRE : les conversations restent après un rechargement de la page ===
-const STORE = 'noteo-team-v6';
+// === 2. MÉMOIRE ===
+// Chaque message est enregistré dans ce navigateur dès qu'il apparaît ou qu'il change, un par un.
+// Rien ne s'efface tout seul : ni avec le temps, ni avec une mise à jour, ni avec deux onglets ouverts en même temps.
+const OLD_STORE = 'noteo-team-v6'; // mémoire des versions 6 et 7, reprise au premier démarrage
+const UNREAD_STORE = 'noteo-team-non-lus';
 const chats = chatHistories;   // déclaré dans data.js : { idAgent: [messages] }
 let unread = {};               // messages non lus par agent
 let currentAgent = null;
 const working = {};            // tâches en cours par agent
 const retries = new Map();     // message d'erreur -> fonction pour réessayer
+let db = null;                 // la base du navigateur, null s'il refuse d'enregistrer
 
-function loadSaved() {
-  try {
-    const saved = JSON.parse(localStorage.getItem(STORE)) || {};
-    Object.assign(chats, saved.chats);
-    unread = saved.unread || {};
-  } catch { /* stockage indisponible : on démarre à vide */ }
-  for (const list of Object.values(chats)) {
-    for (const m of list) {
-      delete m.pending;
-      if (m.sent && m.sent.state === 'wait') m.sent.state = 'cut';
-    }
-  }
+const openMemory = () => new Promise((resolve, reject) => {
+  const ask = indexedDB.open('noteo-team', 1);
+  ask.onupgradeneeded = () => ask.result.createObjectStore('messages', { keyPath: 'key' });
+  ask.onsuccess = () => resolve(ask.result);
+  ask.onerror = () => reject(ask.error);
+});
+const readMemory = () => new Promise((resolve, reject) => {
+  const ask = db.transaction('messages').objectStore('messages').getAll();
+  ask.onsuccess = () => resolve(ask.result);
+  ask.onerror = () => reject(ask.error);
+});
+
+function writeMemory(change) {
+  if (!db) return;
+  const work = db.transaction('messages', 'readwrite');
+  work.onabort = () => { document.getElementById('memoryTrouble').hidden = false; }; // disque plein, par exemple
+  change(work.objectStore('messages'));
+  work.commit?.(); // tout de suite : la page peut se fermer juste après
+}
+const save = (id, m) => writeMemory(store => store.put({ ...m, agent: id }));
+const saveUnread = () => { try { localStorage.setItem(UNREAD_STORE, JSON.stringify(unread)); } catch { /* simple compteur */ } };
+
+function forget(id, m) {
+  chats[id] = chats[id].filter(x => x !== m);
+  writeMemory(store => store.delete(m.key));
+  refreshChat(id);
 }
 
-let saveTimer;
-function save() {
-  clearTimeout(saveTimer);
-  saveTimer = setTimeout(() => {
-    try {
-      const trimmed = Object.fromEntries(Object.entries(chats).map(([id, list]) => [id, list.slice(-80)]));
-      localStorage.setItem(STORE, JSON.stringify({ chats: trimmed, unread }));
-    } catch { /* stockage plein ou bloqué : l'app marche quand même */ }
-  }, 150);
+async function loadMemory() {
+  try {
+    db = await openMemory();
+    let saved = await readMemory();
+    const old = JSON.parse(localStorage.getItem(OLD_STORE));
+    if (!saved.length && old?.chats) {
+      saved = Object.entries(old.chats).flatMap(([agent, list]) => list.map(m => ({ ...m, agent })));
+      saved.forEach(m => save(m.agent, m));
+    }
+    saved.sort((a, b) => (a.key < b.key ? -1 : 1)); // la clé commence par l'heure : c'est l'ordre d'arrivée
+    for (const { agent, ...m } of saved) (chats[agent] ||= []).push(m);
+    unread = JSON.parse(localStorage.getItem(UNREAD_STORE)) || old?.unread || {};
+    navigator.storage?.persist?.(); // demande au navigateur de ne jamais faire le ménage ici
+  } catch { document.getElementById('memoryTrouble').hidden = false; }
+  for (const list of Object.values(chats)) {
+    for (const m of list) {
+      m.shown = true;
+      delete m.pending;
+      delete m.unfolded;
+      if (m.change) delete m.change.busy;
+      if (m.sent?.state === 'wait') m.sent.state = 'cut';
+    }
+  }
 }
 
 const agentOf = id => AGENTS.find(a => a.id === id);
@@ -70,10 +104,18 @@ const nameOf = id => (id === BOSS ? 'le patron' : agentOf(id)?.name || id);
 const plain = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[‘’]/g, "'").toLowerCase().trim();
 const now = () => new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
+// La clé d'un message commence par son heure d'arrivée. Donne « Aujourd'hui », « Hier » ou « lundi 21 décembre ».
+function dayOf(m) {
+  const day = new Date(parseInt(m.key.slice(0, 8), 36)), days = Math.round((new Date().setHours(12, 0, 0, 0) - new Date(day).setHours(12, 0, 0, 0)) / 86400000);
+  return days === 0 ? "Aujourd'hui" : days === 1 ? 'Hier' : day.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+let serial = 0;
 function addMessage(id, message) {
-  const m = { key: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), time: now(), ...message };
+  const order = (serial++ % 46656).toString(36).padStart(3, '0'); // garde l'ordre des messages arrivés à la même milliseconde
+  const m = { key: Date.now().toString(36) + order + Math.random().toString(36).slice(2, 5), time: now(), ...message };
   (chats[id] ||= []).push(m);
-  save();
+  save(id, m);
   refreshChat(id);
   return m;
 }
@@ -83,7 +125,7 @@ function addMessage(id, message) {
 const STATUS_LABEL = {
   working: 'Travaille', 'needs-approval': 'Attend votre accord', 'has-message': 'Nouveau message', '': 'Disponible'
 };
-const waitsForApproval = id => (chats[id] || []).some(m => m.approval && !m.approvalDone);
+const waitsForApproval = id => (chats[id] || []).some(m => (m.approval && !m.approvalDone) || (m.change?.state === 'ouvert' && m.change.preview !== 'attente'));
 
 function statusOf(id) {
   if (working[id] > 0) return 'working';
@@ -117,7 +159,7 @@ const isOnScreen = id => currentAgent?.id === id && !document.hidden;
 function markRead(id) {
   if (!unread[id]) return;
   delete unread[id];
-  save();
+  saveUnread();
   paintStatus(id);
 }
 
@@ -125,7 +167,7 @@ function markRead(id) {
 function notifyBoss(id, text, title) {
   if (isOnScreen(id)) return paintStatus(id);
   unread[id] = (unread[id] || 0) + 1;
-  save();
+  saveUnread();
   paintStatus(id);
   showToast(id, text, title);
 }
@@ -162,22 +204,38 @@ const ERROR_TEXT = {
   surcharge: 'le fournisseur est surchargé en ce moment',
   vide: 'le modèle a renvoyé une réponse vide',
   modele: 'le fournisseur a refusé la demande',
+  acces: 'il faut le mot de passe du site',
   reseau: 'la connexion a été coupée'
 };
 
-const callModel = (id, messages, think, oral) =>
-  askModel({ model: AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think });
+const callModel = (id, messages, think, oral, live) =>
+  askModel({ model: think ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think }, live);
 
-function askModel(request) {
-  const body = JSON.stringify(request);
+// Avec live = { onText, signal }, le texte arrive au fil de l'eau : onText reçoit tout ce qui est déjà écrit.
+// Annuler avec la raison « coupe » garde ce qui a été reçu ; toute autre annulation jette la demande.
+function askModel(request, { onText, signal } = {}) {
+  const body = onText ? { ...request, stream: true } : request;
   return withSlot(async () => {
     for (let attempt = 1; ; attempt++) {
-      let data = null;
+      let data = null, text = '';
       try {
-        const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
-        data = await res.json();
-        if (res.ok && data.reply) return data.reply;
-      } catch { /* réseau coupé ou réponse illisible : traité juste après */ }
+        const res = await post('/api/chat', body, signal);
+        if (!/event-stream/.test(res.headers.get('content-type') || '')) {
+          data = await res.json();
+          if (res.ok && data.reply) { onText?.(data.reply); return data.reply; }
+        } else {
+          for await (const event of readEvents(res.body)) {
+            if (event.t) onText(text += event.t);
+            else if (event.error) data = event;
+          }
+          if (text) return text;
+        }
+      } catch (e) { // réseau coupé, annulation ou réponse illisible : traité juste après
+        if (e.message === ERROR_TEXT.acces) throw e;
+      }
+      if (signal?.aborted && !(signal.reason === 'coupe' && text)) throw new Error('annulé');
+      if (signal?.aborted) return text.replace(/<(envoyer|lire|accord|reunion|travail)\b(?![\s\S]*<\/\1>)[\s\S]*$/i, ''); // balise à moitié écrite
+      if (text) return text; // coupure en pleine réponse : on garde ce qui est arrivé
       const code = data?.code || 'reseau';
       if (attempt === 1 && code !== 'cle' && code !== 'credits') {
         await new Promise(r => setTimeout(r, 1200));
@@ -188,8 +246,21 @@ function askModel(request) {
   });
 }
 
+async function* readEvents(stream) {
+  const reader = stream.pipeThrough(new TextDecoderStream()).getReader();
+  for (let buffer = ''; ;) {
+    const { done, value } = await reader.read();
+    if (done) return;
+    buffer += value;
+    for (let end; (end = buffer.indexOf('\n\n')) >= 0; buffer = buffer.slice(end + 2)) {
+      yield JSON.parse(buffer.slice(5, end)); // chaque événement est « data: {…} »
+    }
+  }
+}
+
 // === 5. BALISES ÉCRITES PAR LES AGENTS ===
 // <envoyer a="...">…</envoyer>   <lire>…</lire>   <accord>…</accord>   <reunion avec="...">…</reunion>
+// <modifier titre="...">…</modifier> (voir changes.js)   <travail>…</travail> (au téléphone)
 const readAttr = (attrs, name) => {
   const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|“([^”]*)”|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
   return m ? (m[1] ?? m[2] ?? m[3] ?? m[4]).trim() : '';
@@ -197,8 +268,10 @@ const readAttr = (attrs, name) => {
 
 function parseTags(raw) {
   const sends = [], reads = [];
-  let approval = '', meeting = null;
+  let approval = '', meeting = null, change = null, job = '';
   const text = raw
+    .replace(/<modifier\b([^>]*)>([\s\S]*?)(<\/modifier>|$)/gi, (_, attrs, body, end) => { change = parseChange(attrs, body, Boolean(end)); return ''; })
+    .replace(/<travail>([\s\S]*?)(?:<\/travail>|$)/gi, (_, what) => { job = what.trim(); return ''; })
     .replace(/<envoyer\b([^>]*)>([\s\S]*?)(?:<\/envoyer>|$)/gi, (_, attrs, message) => {
       const who = readAttr(attrs, '[aà]');
       // Écrire au patron, c'est répondre normalement : on garde le texte.
@@ -214,7 +287,7 @@ function parseTags(raw) {
     .replace(/<reunion\b([^>]*)>([\s\S]*?)(?:<\/reunion>|$)/gi, (_, attrs, topic) => { meeting = { with: readAttr(attrs, 'avec'), topic: topic.trim() }; return ''; })
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting };
+  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting, change, job };
 }
 
 // « daniel », « Tyler et Daniel », « Audio & MIDI », « tous » -> liste d'agents
@@ -245,12 +318,31 @@ function claimsSending(id, text) {
   return id === 'laila' || AGENTS.some(a => a.id !== id && new RegExp(`\\b${plain(a.name)}\\b`).test(t));
 }
 
-async function readFiles(paths, budget) {
+// Un agent qui annonce une action sans la balise n'a rien fait. Renvoie de quoi le faire corriger, ou rien.
+const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare)|je (?:modifie|corrige|remplace|prepare) |version test)\b/;
+const SAYS_JOB = /\b(je m'en occupe|je m'y mets|je (?:le|la|les) (?:fais|prepare)|je (?:regarde|verifie) (?:ca|le code|dans le code|et je)|je vais (?:le |la |les |l'|vous )*(?:faire|modifier|changer|corriger|ajouter|regarder|verifier|preparer|lire))\b/;
+function brokenPromise(id, out, sends, oral) {
+  const t = plain(out.text), fix = "Si tu ne le fais pas maintenant, réécris ta réponse sans l'annoncer.";
+  if (sends.length || out.meeting || t.endsWith('?')) return '';
+  if (claimsSending(id, out.text)) return "Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi.";
+  if (id === 'laila') return '';
+  if (oral && !out.job && SAYS_JOB.test(t)) return `Ta réponse promet un travail, mais elle ne contient aucune balise <travail> : rien ne se fera. Réécris ta réponse complète avec la balise. ${fix}`;
+  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
+  return '';
+}
+
+// Le texte sans les balises, même si la dernière est encore en train de s'écrire : c'est ce qu'on peut dire à voix haute.
+const withoutTags = raw => raw
+  .replace(/<(envoyer|lire|accord|reunion|modifier|travail)\b[\s\S]*?<\/\1>/gi, '')
+  .replace(/<(?:envoyer|lire|accord|reunion|modifier|travail)\b[\s\S]*$/i, '')
+  .replace(/<\/?\w*$/, '');
+
+async function readFiles(paths, budget, version) {
   let left = budget;
   const parts = await Promise.all(paths.map(async path => {
     try {
       if (!/^[\w./@-]+$/.test(path) || path.includes('..')) throw new Error('chemin invalide');
-      const res = await fetch(REPO_RAW + path);
+      const res = await fetch(`${REPO_RAW}${version}/${path}`);
       if (!res.ok) throw new Error(res.status === 404 ? "ce fichier n'existe pas" : `erreur ${res.status}`);
       return { path, body: await res.text() };
     } catch (e) { return { path, error: e.message }; }
@@ -266,8 +358,8 @@ async function readFiles(paths, budget) {
 
 // === 6. TOURS DE PAROLE ET ENVOIS ===
 
-// Ce que le modèle relit : ses propres messages d'un côté, tout ce qu'il a reçu de l'autre.
-function asApiMessage(id, m) {
+// Ce que le modèle relit : ses propres messages d'un côté, tout ce qu'il a reçu de l'autre. asked : c'est à ce message qu'il répond.
+function asApiMessage(id, m, asked) {
   if (m.sent) {
     const { to, message, state, reply, back } = m.sent, who = nameOf(to);
     const outcome = {
@@ -278,18 +370,19 @@ function asApiMessage(id, m) {
     }[state];
     return { role: 'user', content: `[Système] Ton message est bien parti à ${who} : « ${message} ». ${outcome}` };
   }
-  if (m.from === id) return { role: 'assistant', content: m.raw || m.text };
+  if (m.from === id) return [{ role: 'assistant', content: m.raw || m.text }, ...(m.change ? [{ role: 'user', content: changeNews(m.change) }] : [])];
+  if (m.job) return { role: 'user', content: `[Système] ${asked ? "Le travail que tu viens de promettre au patron pendant l'appel" : "Un travail promis pendant l'appel, que tu fais à côté"} : ${m.job}\n${asked ? "Fais-le maintenant, pour de vrai. Ta réponse s'affichera" : "Le résultat s'affiche"} dans votre conversation écrite.` };
   if (m.api) return { role: 'user', content: m.api };
-  if (m.from === BOSS) return { role: 'user', content: `[Message du patron]\n${m.text}` };
+  if (m.from === BOSS) return { role: 'user', content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}]\n${m.text}` };
   return null; // lignes purement visuelles : lectures, erreurs
 }
 
 function contextFor(id, trigger) {
-  return (chats[id] || [])
+  const list = chats[id] || [];
+  return list.slice(list.findLastIndex(m => m.topic) + 1)
     .filter(m => m !== trigger && !m.pending)
     .slice(-MAX_HISTORY)
-    .map(m => asApiMessage(id, m))
-    .filter(Boolean);
+    .flatMap(m => asApiMessage(id, m) || []);
 }
 
 // Un agent ne traite qu'un message à la fois, dans l'ordre d'arrivée.
@@ -308,40 +401,60 @@ async function speak(id, trigger, options = {}) {
 }
 
 async function takeTurn(id, trigger, options) {
-  const { to = BOSS, canSend = true, oral = false } = options;
+  const { to = BOSS, canSend = true, oral = false, live } = options; // live : appel en cours, voir room.js
+  const cancel = () => { forget(id, trigger); return null; };
+  if (live?.signal.aborted) return cancel();
   delete trigger.pending;
   setWorking(id, 1);
   try {
-    const base = [...contextFor(id, trigger), asApiMessage(id, trigger)];
+    const base = [...contextFor(id, trigger), asApiMessage(id, trigger, true)];
     const extra = [], sends = [];
-    let approval = '', rounds = 0, budget = MAX_READ_CHARS, corrected = false, raw, out;
+    const retry = (raw, why) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: `[Système] ${why}` });
+    let approval = '', change = null, trouble = '', rounds = 0, fixes = 0, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out;
 
     for (;;) {
-      raw = await callModel(id, [...base, ...extra], rounds > 0, oral);
+      line = live && !corrected ? live.open(id) : null;
+      raw = await callModel(id, [...base, ...extra], rounds + fixes > 0 && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)) });
       out = parseTags(raw);
+      if (spoken) out.text = spoken; // correction après coup : ce qui a été dit reste dit
+      if (live?.signal.aborted) { // le patron a coupé la parole : on garde ce qui était écrit, et rien d'autre ne part
+        if (live.signal.reason !== 'coupe') return cancel();
+        out = { text: out.text, sends: [], reads: [] };
+        sends.length = 0;
+        approval = '';
+        break;
+      }
       if (canSend) sends.push(...out.sends);
       approval = out.approval || approval;
 
       if (out.reads.length && rounds < MAX_READ_ROUNDS) {
         rounds++;
-        const line = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.join(', ')}` });
-        const files = await readFiles(out.reads, budget);
+        line?.close(withoutTags(raw));
+        const note = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.join(', ')}` });
+        const files = await readFiles(out.reads, budget, await codeVersion(id));
         budget = files.left;
-        if (files.failed.length) { line.info += ` (introuvable : ${files.failed.join(', ')})`; refreshChat(id); }
+        if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
-        extra.push({ role: 'assistant', content: raw }, {
-          role: 'user',
-          content: `[Système] Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}`
-        });
+        retry(raw, `Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}`);
         continue;
       }
-      if (canSend && !corrected && !sends.length && !out.meeting && claimsSending(id, out.text)) {
+      const promise = corrected || !canSend ? '' : brokenPromise(id, out, sends, oral);
+      if (promise) {
         corrected = true;
-        extra.push({ role: 'assistant', content: raw }, {
-          role: 'user',
-          content: "[Système] Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi."
-        });
+        if (live) { spoken = out.text; line.close(withoutTags(raw)); }
+        retry(raw, promise);
         continue;
+      }
+      if (out.change) {
+        if (!fixes) addMessage(id, { info: `🔧 ${nameOf(id)} prépare une version test` });
+        const result = code.ready ? await sendChange(id, out.change) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
+        if (result.fixable && fixes < MAX_FIXES) {
+          fixes++;
+          retry(raw, `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
+          continue;
+        }
+        change = result.change;
+        trouble = result.error;
       }
       break;
     }
@@ -352,22 +465,28 @@ async function takeTurn(id, trigger, options) {
       if (ids.length) invite = { ids, topic: out.meeting.topic };
       if (unknown.length) addMessage(id, { info: `⚠️ Personne ne porte ce nom dans l'équipe : ${unknown.join(', ')}` });
     }
-    if (!out.text && !sends.length && !approval && !invite) throw new Error(ERROR_TEXT.vide);
+    if (change && !out.text) out.text = 'Mon changement est prêt.';
+    if (!out.text && !sends.length && !approval && !invite && !out.job) throw new Error(ERROR_TEXT.vide);
     if (out.text || approval || invite) {
-      const m = addMessage(id, { from: id, to, text: out.text, raw, ...(approval && { approval }), ...(invite && { invite }) });
+      const m = addMessage(id, { from: id, to, text: out.text, raw, ...(approval && { approval }), ...(invite && { invite }), ...(change && { change }) });
+      if (live) live.saved = sends.length || out.job ? 'envoi' : [trigger, m]; // ce qu'il faudrait effacer si le patron n'avait pas fini sa phrase
       if (to === BOSS) {
-        roomHears(id, m);
+        roomHears(id, m, live && { line, raw: withoutTags(raw), done: corrected, cut: live.signal.aborted });
         notifyBoss(id, out.text || approval || 'La réunion est prête.', approval ? `${nameOf(id)} attend votre accord` : `${nameOf(id)} vous a écrit`);
       }
-    }
+      if (change) watchChange(id, m);
+    } else line?.close(''); // rien à dire, juste des envois
+    if (trouble) addMessage(id, { info: `⚠️ Le changement n'a pas été appliqué, rien n'a été modifié : ${trouble}.`, api: `[Système] Ton changement n'a pas été appliqué : ${trouble}. Rien n'a été modifié.` });
     if (canSend && !sends.length && corrected && claimsSending(id, out.text)) {
       addMessage(id, { info: `⚠️ En réalité, rien n'est parti. Redites à ${nameOf(id)} à qui envoyer le message.` });
     }
-    return { text: out.text, followUp: sends.length ? sendAll(id, sends) : null };
+    if (out.job && oral) startJob(id, out.job);
+    return { text: out.text, followUp: sends.length ? sendAll(id, sends, { oral, live }) : null };
   } catch (error) {
+    if (live?.signal.aborted) return cancel();
     const m = addMessage(id, { error: `${nameOf(id)} n'a pas pu répondre : ${error.message}.` });
     retries.set(m.key, () => {
-      chats[id] = chats[id].filter(x => x !== m);
+      forget(id, m);
       retries.delete(m.key);
       return speak(id, trigger, options);
     });
@@ -379,8 +498,13 @@ async function takeTurn(id, trigger, options) {
   }
 }
 
+// Un travail promis au téléphone se fait à côté, pendant que l'appel continue.
+function startJob(id, job) {
+  return takeTurn(id, addMessage(id, { info: `🛠️ ${nameOf(id)} s'en occupe : ${job}`, job }), {});
+}
+
 // Livre pour de vrai les messages écrits dans les balises, tous en même temps.
-async function sendAll(from, sends) {
+async function sendAll(from, sends, call) {
   const forBoss = from === 'laila'; // Laïla transmet au nom du patron : on répond au patron, pas à elle
   const jobs = [];
   for (const s of sends) {
@@ -405,7 +529,7 @@ async function sendAll(from, sends) {
       hidden: true, pending: true,
       api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\nÉcris maintenant ta réponse au patron en t'appuyant dessus.`
     });
-    return await speak(from, trigger, { canSend: false });
+    return await speak(from, trigger, { canSend: false, ...(call?.live?.signal.aborted ? {} : call) });
   } finally {
     if (wantsAnswers) setWorking(from, -1);
   }
@@ -423,20 +547,24 @@ async function deliver(from, { to, message, back }, forBoss, canSend) {
   const reply = await speak(to, inbox, { to: forBoss ? BOSS : from, canSend });
   line.sent.state = reply ? 'ok' : 'fail';
   line.sent.reply = reply || '';
-  save();
+  save(from, line);
   refreshChat(from);
   return { to, reply, back };
 }
 
 // Dès que le patron parle à un agent, directement ou via Laïla, sa demande d'accord est considérée comme traitée.
 function settleApprovals(id) {
-  for (const m of chats[id] || []) if (m.approval) m.approvalDone = true;
+  for (const m of chats[id] || []) {
+    if (!m.approval || m.approvalDone) continue;
+    m.approvalDone = true;
+    save(id, m);
+  }
 }
 
 // Le patron écrit à un agent.
-function bossSays(id, text, options) {
+function bossSays(id, text, options = {}) {
   settleApprovals(id);
-  const m = addMessage(id, { from: BOSS, text, pending: true });
+  const m = addMessage(id, { from: BOSS, text, pending: true, ...(options.cut && { cut: options.cut }) });
   paintStatus(id);
   return speak(id, m, options);
 }
@@ -521,7 +649,7 @@ function renderHeader(agent) {
     <div class="chat-actions">
       <button class="chat-action-btn call" onclick="startRoom(['${agent.id}'])" aria-label="Appeler">📞 <span>Appeler</span></button>
       <button class="chat-action-btn" onclick="assignTask()" aria-label="Assigner une tâche">📋 <span>Assigner tâche</span></button>
-      <button class="chat-action-btn" onclick="clearChat()" aria-label="Effacer la conversation">🗑️ <span>Effacer</span></button>
+      <button class="chat-action-btn" onclick="newTopic()" aria-label="Nouveau sujet">✨ <span>Nouveau sujet</span></button>
     </div>`;
 }
 
@@ -536,12 +664,20 @@ function renderSentLine(m) {
   return `<button type="button" class="msg system link" data-open="${to}">${text} <u>Ouvrir</u></button>`;
 }
 
+// Toute la discussion d'une réunion, repliée.
+function renderMeeting(m) {
+  const { ids, topic, log } = m.meeting;
+  return `<div class="msg system meeting"><button type="button" data-unfold="${m.key}">👥 Réunion avec ${esc(nameList(ids))}${topic ? ` : ${esc(topic)}` : ''} <u>${m.unfolded ? 'Replier' : 'Voir toute la discussion'}</u></button>
+    ${m.unfolded ? log.map(l => `<p><strong>${l.who === BOSS ? 'Vous' : esc(nameOf(l.who))}</strong> ${esc(l.text)}</p>`).join('') : ''}</div>`;
+}
+
 function renderMessage(id, m) {
   if (m.hidden) return '';
   const time = `<span class="time">${esc(m.time || '')}</span>`;
   const fresh = m.shown ? '' : ' fresh';
   m.shown = true;
   if (m.sent) return renderSentLine(m);
+  if (m.meeting) return renderMeeting(m);
   if (m.info) return `<div class="msg system">${esc(m.info)}</div>`;
   if (m.error) {
     return `<div class="msg error">⚠️ ${esc(m.error)}${retries.has(m.key) ? ` <button type="button" data-retry="${m.key}">Réessayer</button>` : ''}</div>`;
@@ -551,13 +687,16 @@ function renderMessage(id, m) {
     const approval = !m.approval ? '' : `<div class="approval${m.approvalDone ? ' done' : ''}">
       <strong>${m.approvalDone ? 'Accord demandé' : '🔴 Attend votre accord'}</strong><span>${esc(m.approval)}</span>
       ${m.approvalDone ? '' : '<div><button type="button" data-answer="Oui, c\'est d\'accord, allez-y.">✅ D\'accord</button><button type="button" data-answer="Non, ne faites pas ça.">❌ Non</button></div>'}</div>`;
+    const change = m.change ? renderChange(id, m) : '';
     const invite = !m.invite ? '' : `<button type="button" class="invite" data-invite="${m.key}"><strong>${m.invite.ids.length > 1 ? '👥 Démarrer la réunion' : `📞 Appeler ${esc(nameOf(m.invite.ids[0]))}`}</strong><span>${esc([m.invite.ids.length > 1 && nameList(m.invite.ids), m.invite.topic].filter(Boolean).join(' · '))}</span></button>`;
-    return `<div class="msg agent${fresh}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${invite}${time}</div>`;
+    return `<div class="msg agent${fresh}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${change}${invite}${time}</div>`;
   }
   if (m.from === BOSS) return `<div class="msg user${fresh}"><div class="txt">${formatText(m.text)}</div>${time}</div>`;
   const label = m.viaLaila ? 'Vous, par Laïla' : `Message de ${esc(nameOf(m.from))}`;
   return `<div class="msg ${m.viaLaila ? 'user' : 'colleague'}${fresh}"><span class="who">${label}</span><div class="txt">${formatText(m.text)}</div>${time}</div>`;
 }
+
+const visible = {}; // messages affichés par conversation, quand on remonte plus loin que la première page
 
 // Redessine la conversation, uniquement si c'est bien celle qui est à l'écran.
 function refreshChat(id) {
@@ -566,8 +705,14 @@ function refreshChat(id) {
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   const typing = working[id] > 0
     ? `<div class="msg agent typing"><i></i><i></i><i></i><span>${esc(nameOf(id))} travaille</span></div>` : '';
-  box.innerHTML = `<div class="msg agent"><div class="txt">${esc(greeting(agentOf(id)))}</div></div>`
-    + (chats[id] || []).map(m => renderMessage(id, m)).join('') + typing;
+  const list = chats[id] || [], hidden = Math.max(0, list.length - (visible[id] || PAGE));
+  const top = hidden ? `<button type="button" class="msg system link" data-older>⬆️ Voir les messages précédents (${hidden})</button>`
+    : `<div class="msg agent"><div class="txt">${esc(greeting(agentOf(id)))}</div></div>`;
+  let day = '';
+  box.innerHTML = top + list.slice(hidden).map(m => {
+    const html = renderMessage(id, m), title = html && dayOf(m) !== day ? `<div class="day">${day = dayOf(m)}</div>` : '';
+    return title + html;
+  }).join('') + typing;
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
@@ -591,8 +736,21 @@ function selectAgent(id) {
 }
 
 document.getElementById('chatMessages').addEventListener('click', e => {
-  const el = e.target.closest('[data-open],[data-retry],[data-answer],[data-invite]');
+  const el = e.target.closest('[data-open],[data-retry],[data-answer],[data-invite],[data-older],[data-unfold]');
   if (!el) return;
+  const box = e.currentTarget;
+  if (el.dataset.older !== undefined) {
+    const below = box.scrollHeight - box.scrollTop;
+    visible[currentAgent.id] = (visible[currentAgent.id] || PAGE) + PAGE;
+    refreshChat(currentAgent.id);
+    box.scrollTop = box.scrollHeight - below; // on reste au même endroit de la discussion
+    return;
+  }
+  if (el.dataset.unfold) {
+    const m = chats[currentAgent.id].find(x => x.key === el.dataset.unfold);
+    m.unfolded = !m.unfolded;
+    return refreshChat(currentAgent.id);
+  }
   if (el.dataset.invite) {
     const { invite } = chats[currentAgent.id].find(m => m.key === el.dataset.invite);
     return startRoom(invite.ids, invite.topic);
@@ -608,12 +766,10 @@ function assignTask() {
   if (text && text.trim()) bossSays(agent.id, `Nouvelle tâche : ${text.trim()}`);
 }
 
-function clearChat() {
+// L'agent repart sur une page blanche, mais rien n'est effacé : l'ancienne discussion reste au-dessus.
+function newTopic() {
   if (!currentAgent) return;
-  chats[currentAgent.id] = [];
-  save();
-  paintStatus(currentAgent.id);
-  refreshChat(currentAgent.id);
+  addMessage(currentAgent.id, { info: '✨ Nouveau sujet', topic: true });
 }
 
 // === 8. SAISIE, DICTÉE, DÉMARRAGE ===
@@ -690,6 +846,10 @@ else micBtn.style.display = 'none';
 document.addEventListener('visibilitychange', () => { if (!document.hidden && currentAgent) markRead(currentAgent.id); });
 
 document.getElementById('version').textContent = VERSION;
-loadSaved();
-renderSidebar();
-selectAgent('laila');
+async function start() {
+  await loadMemory();
+  renderSidebar();
+  selectAgent('laila');
+  startCode();
+}
+window.addEventListener('DOMContentLoaded', start); // changes.js et room.js sont chargés juste après ce fichier

@@ -2,12 +2,20 @@
 // APPELS ET RÉUNIONS
 // Appel : une personne. Ses réponses passent par sa conversation habituelle, donc elle s'en souvient.
 // Réunion : plusieurs personnes. Un seul appel au modèle fait parler tout le monde, c'est plus rapide et moins cher.
+// L'agent parle dès sa première phrase, et le micro reste ouvert : le patron peut lui couper la parole à tout moment.
 // ============================================================
 
 let room = null; // l'appel ou la réunion en cours
-const byId = id => document.getElementById(id);
 const nameList = ids => new Intl.ListFormat('fr').format(ids.map(nameOf));
 const clock = ms => `${Math.floor(ms / 60000)}:${String(Math.floor(ms / 1000) % 60).padStart(2, '0')}`;
+
+// Le patron n'est jamais coupé. Après un court silence, la demande part sans attendre, mais tant que l'agent n'a pas
+// vraiment commencé, s'il reprend la parole, elle est annulée et sa phrase continue là où elle en était.
+const PAUSE = 900;            // silence avant d'envoyer : le micro n'a pas encore confirmé la phrase
+const PAUSE_SURE = 250;       // le micro l'a confirmée
+const PAUSE_UNFINISHED = 2200; // elle n'est pas finie : « je voudrais changer le… »
+const CALM = 1200;            // silence minimum avant qu'un agent commence à parler
+const SAME_BREATH = 2500;     // s'il reprend si vite après le début de la réponse, c'est qu'il n'avait pas fini
 
 const MIC_TROUBLE = {
   refus: "Le micro est bloqué. Autorisez-le avec l'icône à gauche de l'adresse du site, ou écrivez votre message.",
@@ -16,115 +24,331 @@ const MIC_TROUBLE = {
   panne: "Ce navigateur n'arrive pas à vous écouter. Essayez dans Chrome, ou cliquez dans la case et appuyez sur Windows + H pour dicter."
 };
 
+const svg = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${path}</svg>`;
+const MIC = '<rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4"/>';
+const SPEAKER = '<path d="M11 5 6 9H2v6h4l5 4z"/>';
+const SLASH = '<path d="M3 3l18 18"/>';
+const ICONS = {
+  mic: svg(MIC), micOff: svg(MIC + SLASH),
+  sound: svg(SPEAKER + '<path d="M15.5 8.5a5 5 0 0 1 0 7M19 5a10 10 0 0 1 0 14"/>'), soundOff: svg(SPEAKER + '<path d="M16 9l6 6M22 9l-6 6"/>'),
+  write: svg('<path d="M21 15a2 2 0 0 1-2 2H8l-5 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>'),
+  cut: svg('<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/>'),
+  go: svg('<path d="M7 4l13 8-13 8z" fill="currentColor"/>'),
+  end: svg('<path d="M10.68 13.31a16 16 0 0 0 3.41 2.6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7 2 2 0 0 1 1.72 2v3a2 2 0 0 1-2.18 2A19.79 19.79 0 0 1 2.12 4.18 2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72c.13.96.36 1.9.7 2.81a2 2 0 0 1-.45 2.11L8.09 9.91" transform="rotate(135 12 12)" fill="currentColor"/>')
+};
+
 // === DÉMARRER ===
 function startRoom(ids, topic = '') {
   if (room || !ids.length) return;
   stopDictation();
   const meeting = ids.length > 1;
-  room = { ids, topic, meeting, log: [], turn: 0, state: '', speaker: '', note: '', mic: true, sound: true, voice: Promise.resolve(), started: Date.now() };
+  room = {
+    ids, topic, meeting, log: [], late: [], started: Date.now(), mic: true, sound: true, note: '',
+    state: '', speaker: '',
+    turn: null,                // la réponse en cours, voir newTurn()
+    voice: Promise.resolve(),  // les prises de parole, l'une après l'autre
+    words: '', sent: '',       // ce que le patron est en train de dire, et sa dernière phrase envoyée
+    before: '', heardAt: 0,    // le début de sa phrase si l'agent avait commencé trop tôt, et l'heure de son dernier mot
+    said: '', saying: '',      // ce que les agents viennent de dire (écho possible), et la phrase en train d'être dite
+    cut: ''                    // la phrase que le patron vient de couper
+  };
   if (!meeting) selectAgent(ids[0]);
   byId('roomTitle').textContent = meeting ? topic || 'Réunion' : `Appel avec ${nameOf(ids[0])}`;
   byId('roomTime').textContent = '0:00';
-  byId('roomPeople').innerHTML = ids.map(id => `<div class="seat" data-seat="${id}">${getAvatar(agentOf(id), 'md')}<span>${esc(nameOf(id))}</span></div>`).join('');
+  byId('roomPeople').className = `tiles${ids.length > 7 ? ' many' : ids.length > 2 ? ' some' : ''}`;
+  byId('roomPeople').innerHTML = ids.map(id => `<div class="tile" data-seat="${id}" title="Cliquez pour lui couper la parole"><div class="face">${getAvatar(agentOf(id), 'md')}<span class="dots"><i></i><i></i><i></i></span></div><span class="name">${esc(nameOf(id))}</span></div>`).join('')
+    + `<div class="tile me" data-seat="${BOSS}"><div class="face"><div class="avatar-initials">V</div><span class="muted-mark">${ICONS.micOff}</span></div><span class="name">Vous</span></div>`;
   byId('roomLog').innerHTML = '';
   byId('roomInput').value = '';
-  byId('roomEnd').textContent = meeting ? 'Terminer la réunion' : 'Raccrocher';
-  byId('room').classList.toggle('call', !meeting);
+  showChat(false);
   byId('room').showModal();
-  room.timer = setInterval(() => { if (room) byId('roomTime').textContent = clock(Date.now() - room.started); }, 1000);
-  if (meeting && topic) cueTeam('La réunion commence. Ouvrez la discussion sur le sujet.');
-  else yourTurn();
+  room.timer = setInterval(() => { byId('roomTime').textContent = clock(Date.now() - room.started); }, 1000);
+  if (meeting && topic) {
+    listen();
+    cueTeam('La réunion commence. Ouvrez la discussion sur le sujet.');
+  } else yourTurn();
 }
 
-// === À QUI DE PARLER ===
+// === L'ÉCRAN ===
 function setRoomState(state) {
-  const log = byId('roomLog'), atBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
   room.state = state;
   paintRoom();
-  if (atBottom) log.scrollTop = log.scrollHeight; // les boutons qui apparaissent ne cachent pas la dernière phrase
 }
 
 function paintRoom() {
-  const r = room, busy = r.state === 'thinking' || r.state === 'speaking';
+  const r = room, thinking = r.state === 'thinking';
   byId('room').dataset.state = r.state;
-  document.querySelectorAll('.seat').forEach(s => s.classList.toggle('talking', r.state === 'speaking' && s.dataset.seat === r.speaker));
+  for (const tile of document.querySelectorAll('.tile:not(.me)')) {
+    tile.classList.toggle('talking', r.state === 'speaking' && tile.dataset.seat === r.speaker);
+    tile.classList.toggle('thinking', thinking && !r.meeting);
+  }
+  const me = document.querySelector('.tile.me');
+  me.classList.toggle('off', !r.mic);
+  if (r.state !== 'listening') me.classList.remove('talking');
   byId('roomState').textContent = {
-    listening: 'À vous, je vous écoute…',
-    waiting: 'À vous. Le micro est coupé, écrivez votre message.',
+    listening: 'À vous, je vous écoute',
+    waiting: 'À vous. Votre micro est coupé.',
     thinking: r.meeting ? "L'équipe réfléchit…" : `${nameOf(r.ids[0])} réfléchit…`,
-    speaking: `${nameOf(r.speaker)} parle`
+    speaking: r.mic ? `${nameOf(r.speaker)} parle. Parlez pour lui couper la parole.` : `${nameOf(r.speaker)} parle`
   }[r.state] || '';
+  byId('roomHeard').textContent = r.state === 'speaking' ? '' : r.words || r.sent;
   byId('roomNote').textContent = r.note;
   byId('roomNote').hidden = !r.note;
-  byId('roomCut').hidden = r.state !== 'speaking';
+  const button = (id, icon, label, look = '', pressed) => {
+    const b = byId(id);
+    b.className = look;
+    b.innerHTML = `<span class="round">${ICONS[icon]}</span>${label}`;
+    if (pressed !== undefined) b.setAttribute('aria-pressed', pressed);
+  };
+  button('roomMic', r.mic ? 'mic' : 'micOff', r.mic ? 'Micro' : 'Micro coupé', r.mic ? '' : 'red', !r.mic);
+  button('roomSound', r.sound ? 'sound' : 'soundOff', r.sound ? 'Son' : 'Son coupé', r.sound ? '' : 'red', !r.sound);
+  button('roomWrite', 'write', 'Écrire', byId('roomChat').hidden ? '' : 'on', !byId('roomChat').hidden);
+  button('roomCut', 'cut', 'Couper');
+  button('roomGo', 'go', 'Continuer');
+  button('roomEnd', 'end', 'Raccrocher', 'end');
+  byId('roomCut').disabled = r.state !== 'speaking';
   byId('roomGo').hidden = !r.meeting;
-  byId('roomGo').disabled = busy;
-  byId('roomSend').disabled = r.state === 'thinking';
-  for (const [id, on, label] of [['roomMic', r.mic, r.mic ? '🎤 Micro allumé' : '🎤 Micro coupé'], ['roomSound', r.sound, r.sound ? '🔊 Voix allumées' : '🔇 Voix coupées']]) {
-    byId(id).textContent = label;
-    byId(id).setAttribute('aria-pressed', on);
-  }
+  byId('roomGo').disabled = thinking || r.state === 'speaking';
+  byId('roomSend').disabled = thinking;
 }
 
-function yourTurn(note = '') {
-  const r = room;
-  r.note = note;
-  r.speaker = '';
-  byId('roomHeard').textContent = '';
-  setRoomState(r.mic ? 'listening' : 'waiting');
-  if (!r.mic) return;
-  startListening({
-    onPartial: text => { byId('roomHeard').textContent = text; },
-    onText: roomSay,
-    onFail: why => { r.mic = false; yourTurn(MIC_TROUBLE[why]); }
+function showChat(open) {
+  byId('roomChat').hidden = !open;
+  if (open) byId('roomLog').scrollTop = byId('roomLog').scrollHeight;
+}
+
+// Lumière verte autour du patron pendant qu'il parle.
+let meTimer;
+function lightMe() {
+  const me = document.querySelector('.tile.me');
+  me.classList.add('talking');
+  clearTimeout(meTimer);
+  meTimer = setTimeout(() => me.classList.remove('talking'), 900);
+}
+
+// Une ligne de la discussion écrite. Le texte peut grandir pendant que l'agent parle.
+function addLine(who, text) {
+  const line = { who, text };
+  room.log.push(line);
+  if (who === 'system') return line;
+  line.el = document.createElement('div');
+  line.el.className = `line${who === BOSS ? ' me' : ''}`;
+  line.el.innerHTML = `<strong>${who === BOSS ? 'Vous' : esc(nameOf(who))}</strong><div class="txt"></div>`;
+  byId('roomLog').append(line.el);
+  setLine(line, text);
+  return line;
+}
+
+function setLine(line, text) {
+  const box = byId('roomLog'), atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  line.text = text;
+  if (line.el) line.el.querySelector('.txt').innerHTML = formatText(text);
+  if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function dropLine(line) {
+  room.log = room.log.filter(l => l !== line);
+  line?.el?.remove();
+}
+
+// Une réunion s'enregistre toute seule, au fur et à mesure, dans la conversation de Laïla. Un appel, dans celle de l'agent.
+function saveMeeting(r) {
+  const log = r.log.filter(l => l.who !== 'system').map(({ who, text }) => ({ who, text }));
+  if (!r.meeting || !log.length) return;
+  r.record ||= addMessage('laila', { meeting: { ids: r.ids, topic: r.topic, log } });
+  r.record.meeting.log = log;
+  save('laila', r.record);
+}
+
+// === ÉCOUTER LE PATRON ===
+function listen() {
+  if (!room.mic) return closeEar();
+  openEar({
+    onWords: heard,
+    onFail: why => {
+      room.mic = false;
+      room.note = MIC_TROUBLE[why];
+      showChat(true);
+      setRoomState(room.state === 'listening' ? 'waiting' : room.state);
+    }
   });
 }
 
-function addLine(who, text) {
-  room.log.push({ who, text });
-  const box = byId('roomLog');
-  box.insertAdjacentHTML('beforeend', `<div class="line${who === BOSS ? ' me' : ''}"><strong>${who === BOSS ? 'Vous' : esc(nameOf(who))}</strong><div class="txt">${formatText(text)}</div></div>`);
-  box.scrollTop = box.scrollHeight;
+// Page blanche : le micro oublie tout ce qu'il a entendu, le patron comme l'écho de l'agent.
+function freshEar() {
+  const heardSomething = room.said || ear?.text;
+  room.said = room.sent = room.before = '';
+  if (ear && heardSomething) restartEar();
 }
 
-// === LE PATRON PARLE ===
+const sameWords = (a, b) => tokens(a).map(t => t.word).join(' ') === tokens(b).map(t => t.word).join(' ');
+
+function heard(text, sure) {
+  const r = room, at = r.said ? bossStart(text, r.said) : 0;
+  const fresh = at < 0 ? '' : text.slice(at).trim();
+  const words = `${r.before} ${fresh}`.trim();
+  if (!fresh || sameWords(words, r.sent)) return; // l'écho de l'agent, ou la phrase déjà envoyée
+  if (r.turn) takeFloor(fresh);
+  r.words = `${r.before} ${fresh}`.trim();
+  r.heardAt = Date.now();
+  if (r.state !== 'listening') setRoomState('listening');
+  lightMe();
+  byId('roomHeard').textContent = r.words;
+  clearTimeout(r.pause);
+  r.pause = setTimeout(sendWords, isUnfinished(r.words) ? PAUSE_UNFINISHED : sure ? PAUSE_SURE : PAUSE);
+}
+
+// Il a fini de parler. Si le micro entend encore sa voix, on attend la suite.
+function sendWords() {
+  const r = room;
+  if (talkingNow() && Date.now() - r.heardAt < 1700) r.pause = setTimeout(sendWords, 80);
+  else roomSay(r.words);
+}
+
+// Le patron prend la parole pendant qu'un agent réfléchit ou parle.
+function takeFloor(words) {
+  const r = room, turn = r.turn, speaking = r.state === 'speaking';
+  const soon = !turn.spokeAt || Date.now() - turn.spokeAt < SAME_BREATH;
+  r.turn = null;
+  stopSpeaking();
+  if (soon && turn.ask?.who === BOSS && turn.saved !== 'envoi' && !STOP_WORDS.test(tokens(words)[0]?.word)) {
+    // Il n'avait pas fini sa phrase : on oublie la réponse partie trop tôt.
+    turn.stop('repris');
+    if (Array.isArray(turn.saved)) turn.saved.forEach(m => forget(r.ids[0], m));
+    r.log.slice(r.log.indexOf(turn.ask)).forEach(dropLine);
+    if (turn.spokeAt) r.before = turn.ask.text; // le micro était reparti d'une page blanche
+    r.cut = turn.cut;
+  } else if (speaking || r.meeting) {
+    r.cut = speaking ? r.saying : '';
+    turn.stop('coupe');
+  } // sinon l'agent attend un collègue : il termine en arrière-plan
+}
+
+// Couper la parole avec un bouton ou un clic sur la photo.
+function interrupt() {
+  const r = room;
+  if (r?.state !== 'speaking') return;
+  r.cut = r.saying;
+  r.turn.stop('coupe');
+  stopSpeaking();
+  yourTurn();
+}
+
+// Attend que le patron ait vraiment fini : un agent ne parle jamais par-dessus lui.
+async function calm(mine) {
+  const r = room, start = Date.now(), need = isUnfinished(r.sent) ? PAUSE_UNFINISHED * 1.5 : CALM;
+  while (mine() && (Date.now() - r.heardAt < need || (talkingNow() && Date.now() - start < 800))) await new Promise(done => setTimeout(done, 60));
+}
+
+// === UNE RÉPONSE EN COURS ===
+// logic.js s'en sert pour faire parler l'agent pendant qu'il écrit : open() commence une prise de parole,
+// feed() donne le texte déjà écrit, close() le texte final. Tout s'arrête quand signal est annulé.
+function newTurn(ask) {
+  const r = room, controller = new AbortController();
+  const turn = { ask, cut: r.cut, spokeAt: 0, saved: null, lines: [], signal: controller.signal, stop: why => controller.abort(why) };
+  turn.open = who => {
+    const line = openLine(r, turn, who);
+    turn.lines.push(line);
+    return line;
+  };
+  r.turn = turn;
+  r.cut = r.words = r.note = '';
+  return turn;
+}
+
+function openLine(r, turn, who) {
+  const mine = () => room === r && r.turn === turn;
+  let text = '', over = false, voice = null, shown = null;
+  const line = {
+    mine,
+    ready: () => Boolean(text.trim()),
+    feed(now, end) {
+      if (over) return;
+      text = now;
+      over = Boolean(end);
+      if (shown) setLine(shown, text.trim());
+      voice?.feed(text, over);
+    },
+    close: (last = text) => line.feed(last, true)
+  };
+  r.voice = r.voice.then(async () => {
+    if (!mine()) return;
+    voice = speakLive(who, {
+      silent: () => !r.sound,
+      onSay: async words => {
+        if (r.state !== 'speaking') {
+          await calm(mine);
+          if (!mine()) return;
+          freshEar();
+        }
+        turn.spokeAt ||= Date.now();
+        r.said += ' ' + words;
+        r.saying = words;
+        r.speaker = who;
+        shown ||= addLine(who, text.trim());
+        setRoomState('speaking');
+      }
+    });
+    voice.feed(text, over);
+    await voice.done;
+    saveMeeting(r);
+    if (!mine() || turn.lines[turn.lines.indexOf(line) + 1]?.ready()) return; // le suivant enchaîne
+    freshEar();
+    setRoomState('thinking'); // la suite arrive, ou c'est fini et yourTurn() rend la parole
+  });
+  return line;
+}
+
+// === À VOUS ===
+function yourTurn(note = '') {
+  const r = room;
+  Object.assign(r, { turn: null, note, speaker: '', words: '' });
+  if (ear) freshEar();
+  else listen();
+  setRoomState(r.mic ? 'listening' : 'waiting');
+  sayLate();
+}
+
 async function roomSay(text) {
   const r = room;
   text = text.trim();
   if (!r || !text || r.state === 'thinking') return;
-  stopListening();
-  stopSpeaking();
-  const turn = ++r.turn;
-  addLine(BOSS, text);
-  r.note = '';
-  byId('roomHeard').textContent = '';
+  clearTimeout(r.pause);
+  if (r.state === 'speaking') {
+    r.cut = r.saying;
+    r.turn.stop('coupe');
+    stopSpeaking();
+  }
+  r.sent = text;
+  const turn = newTurn(addLine(BOSS, text));
+  saveMeeting(r);
   setRoomState('thinking');
-  if (r.meeting) return meetingRound(r, turn);
-  const answer = await bossSays(r.ids[0], text, { oral: true }); // ce que l'agent dit arrive par roomHears()
+  if (r.meeting) return meetingRound(turn);
+  const answer = await bossSays(r.ids[0], text, { oral: true, live: turn, cut: turn.cut });
+  turn.lines.forEach(l => l.close()); // en cas de panne, rien ne reste en attente
   await r.voice;
   if (room === r && r.turn === turn) yourTurn(answer === null ? `${nameOf(r.ids[0])} n'a pas pu répondre. Vous pouvez répéter.` : '');
 }
 
 // Appelé par logic.js chaque fois qu'un agent s'adresse au patron.
-function roomHears(id, m) {
+function roomHears(id, m, live) {
   const r = room;
   if (!r || r.meeting || r.ids[0] !== id) return;
-  const text = [m.text, m.approval && `${m.approval.replace(/[.\s]+$/, '')}. Êtes-vous d'accord ?`].filter(Boolean).join(' ');
-  const late = r.state === 'listening' || r.state === 'waiting'; // réponse arrivée alors que c'était au patron
-  addLine(id, text);
-  r.voice = r.voice.then(() => talk(r, id, text)).then(() => { if (late && room === r) yourTurn(r.note); });
+  const ask = m.approval ? ` ${m.approval.replace(/[.\s]+$/, '')}. Êtes-vous d'accord ?` : '';
+  if (live?.line?.mine()) return live.line.close(live.raw + ask);
+  if (live?.cut || (live?.done && !ask)) return;
+  r.late.push((live?.done ? '' : m.text) + ask); // un collègue a répondu, ou un travail est terminé
+  sayLate();
 }
 
-// Fait entendre une prise de parole, puis revient à l'état d'avant.
-async function talk(r, who, text) {
-  if (room !== r) return;
-  const before = r.state;
-  stopListening();
-  r.speaker = who;
-  setRoomState('speaking');
-  if (r.sound) await sayAloud(who, text);
-  else await new Promise(done => setTimeout(done, 300));
-  if (room === r && r.state === 'speaking') setRoomState(before === 'speaking' ? 'thinking' : before);
+// Ce qui arrive hors de la conversation en cours est dit au prochain silence.
+async function sayLate() {
+  const r = room;
+  if (!r.late.length || r.turn || r.words) return;
+  const turn = newTurn(null);
+  turn.open(r.ids[0]).close(r.late.shift());
+  await r.voice;
+  if (room === r && r.turn === turn) yourTurn();
 }
 
 // === RÉUNION ===
@@ -132,51 +356,40 @@ const asScript = ({ who, text }) => who === 'system' ? { role: 'user', content: 
   : who === BOSS ? { role: 'user', content: `[Message du patron]\n${text}` }
   : { role: 'assistant', content: `<parle qui="${who}">${text}</parle>` };
 
-function parseScript(raw, ids) {
+// Lit le script pendant qu'il s'écrit : la dernière prise de parole peut être incomplète (over: false).
+function parseScript(raw, ids, end) {
   const lines = [];
-  for (const [, attrs, text] of raw.matchAll(/<parle\b([^>]*)>([\s\S]*?)(?=<\/parle>|<parle\b|$)/gi)) {
+  for (const [, attrs, text, close] of raw.matchAll(/<parle\b([^>]*)>([\s\S]*?)(<\/parle>|(?=<parle\b)|$)/gi)) {
     const name = plain(readAttr(attrs, 'qui'));
     const who = ids.find(id => id === name || plain(nameOf(id)) === name);
-    if (who && text.trim()) lines.push({ who, text: text.trim() });
+    if (lines.length) lines.at(-1).over = true;
+    if (who && text.trim()) lines.push({ who, text: text.replace(/<\/?\w*$/, ''), over: end || Boolean(close) });
   }
   // Réponse sans aucune balise : on l'attribue au premier participant plutôt que de la perdre.
-  if (!lines.length && !/<parle/i.test(raw) && raw.trim()) lines.push({ who: ids[0], text: raw.trim() });
+  if (end && !lines.length && !/<parle/i.test(raw) && raw.trim()) lines.push({ who: ids[0], text: raw, over: true });
   return lines;
 }
 
-async function meetingRound(r, turn) {
-  const mine = () => room === r && r.turn === turn;
+async function meetingRound(turn) {
+  const r = room, lines = turn.lines;
+  const sync = (raw, end) => parseScript(raw, r.ids, end).forEach(({ who, text, over }, i) => (lines[i] || turn.open(who)).feed(text, over));
+  let note = '';
   try {
-    const raw = await askModel({ model: SONNET, system: meetingPrompt(r.ids, r.topic), messages: r.log.slice(-60).map(asScript), think: false });
-    const lines = parseScript(raw, r.ids);
+    const messages = r.log.slice(-60).map(asScript);
+    const raw = await askModel({ model: SONNET, system: meetingPrompt(r.ids, r.topic), messages, think: false }, { signal: turn.signal, onText: sync });
+    sync(raw, true);
     if (!lines.length) throw new Error(ERROR_TEXT.vide);
-    for (const { who, text } of lines) {
-      if (!mine()) return; // le patron a coupé la parole : le reste n'est ni dit ni gardé
-      addLine(who, text);
-      await talk(r, who, text);
-    }
-    if (mine()) yourTurn();
-  } catch (e) {
-    if (mine()) yourTurn(`Panne : ${e.message}. Vous pouvez répéter.`);
-  }
+  } catch (e) { note = `Panne : ${e.message}. Vous pouvez répéter.`; }
+  lines.forEach(l => l.close());
+  await r.voice;
+  if (room === r && r.turn === turn) yourTurn(note);
 }
 
 // Fait avancer la réunion sans que le patron parle.
 function cueTeam(text) {
-  const r = room;
-  stopListening();
-  stopSpeaking();
-  r.log.push({ who: 'system', text });
-  r.note = '';
+  const turn = newTurn(addLine('system', text));
   setRoomState('thinking');
-  meetingRound(r, ++r.turn);
-}
-
-function interrupt() {
-  const r = room;
-  if (!r) return;
-  if (r.meeting) { r.turn++; stopSpeaking(); yourTurn(); }
-  else stopSpeaking(); // roomSay() rend ensuite la parole au patron
+  meetingRound(turn);
 }
 
 // === TERMINER ===
@@ -184,11 +397,13 @@ function endRoom() {
   const r = room;
   if (!r) return;
   room = null;
-  r.turn++;
   clearInterval(r.timer);
-  stopListening();
+  clearTimeout(r.pause);
+  r.turn?.stop('coupe');
+  closeEar();
   stopSpeaking();
   byId('room').close();
+  saveMeeting(r);
   const length = clock(Date.now() - r.started);
   if (!r.meeting) { if (r.log.length) addMessage(r.ids[0], { info: `📞 Appel terminé, ${length}` }); }
   else if (r.log.some(l => l.who !== 'system')) writeMinutes(r, length);
@@ -210,7 +425,7 @@ async function writeMinutes(r, length) {
     }
   } catch (e) {
     const m = addMessage('laila', { error: `Le compte rendu n'a pas pu être écrit : ${e.message}.` });
-    retries.set(m.key, () => { chats.laila = chats.laila.filter(x => x !== m); retries.delete(m.key); return writeMinutes(r, length); });
+    retries.set(m.key, () => { forget('laila', m); retries.delete(m.key); return writeMinutes(r, length); });
     refreshChat('laila');
   } finally {
     setWorking('laila', -1);
@@ -265,20 +480,25 @@ byId('roomForm').addEventListener('submit', e => {
   byId('roomInput').value = '';
   roomSay(text);
 });
+byId('roomPeople').addEventListener('click', e => { if (e.target.closest('.tile.talking:not(.me)')) interrupt(); });
 byId('roomCut').addEventListener('click', interrupt);
 byId('roomGo').addEventListener('click', () => cueTeam('Le patron vous écoute. Continuez la discussion entre vous.'));
 byId('roomEnd').addEventListener('click', endRoom);
 byId('roomMic').addEventListener('click', () => {
-  const r = room, idle = r.state === 'listening' || r.state === 'waiting';
-  r.mic = !r.mic;
-  if (!idle) return paintRoom();
-  stopListening();
-  yourTurn();
+  room.mic = !room.mic;
+  room.note = '';
+  listen();
+  setRoomState(room.state === 'listening' || room.state === 'waiting' ? (room.mic ? 'listening' : 'waiting') : room.state);
 });
 byId('roomSound').addEventListener('click', () => {
   room.sound = !room.sound;
-  if (!room.sound) stopSpeaking();
+  if (!room.sound) { stopSpeaking(); showChat(true); } // sans le son, on suit par écrit
   paintRoom();
+});
+byId('roomWrite').addEventListener('click', () => {
+  showChat(byId('roomChat').hidden);
+  paintRoom();
+  if (!byId('roomChat').hidden) byId('roomInput').focus();
 });
 document.addEventListener('keydown', e => { if (room && e.key === 'Escape') e.preventDefault(); }); // Échap ne raccroche pas par accident
 byId('room').addEventListener('cancel', e => e.preventDefault());

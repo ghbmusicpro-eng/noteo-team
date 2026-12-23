@@ -1,0 +1,203 @@
+// ============================================================
+// LE CODE DE NOTEO : ce que les agents changent, et ce que le patron décide.
+// Un agent écrit une balise <modifier>. Le serveur (api/code.js) applique le changement sur une copie à part et
+// Vercel en fait une version test. Le patron valide ou refuse, et peut revenir en arrière plus tard.
+// Ce fichier gère aussi le mot de passe du site : tous les appels au serveur passent par post().
+// ============================================================
+
+const byId = id => document.getElementById(id);
+const code = { ready: false, missing: [], locked: false, open: true };
+
+// === MOT DE PASSE : demandé une fois, puis retenu par ce navigateur ===
+const KEY_STORE = 'noteo-team-cle';
+let siteKey = '', asking = null;
+try { siteKey = localStorage.getItem(KEY_STORE) || ''; } catch { /* il sera redemandé à chaque visite */ }
+const keyHeader = () => ({ 'x-mot-de-passe': encodeURIComponent(siteKey) });
+
+async function post(url, body, signal) {
+  for (;;) {
+    const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json', ...keyHeader() }, body: JSON.stringify(body), signal });
+    if (res.status !== 401) return res;
+    await askPassword();
+  }
+}
+
+const readCode = async () => Object.assign(code, await (await fetch('/api/code', { headers: keyHeader() })).json());
+
+function askPassword() {
+  return asking ||= new Promise((resolve, reject) => {
+    byId('lockError').hidden = true;
+    byId('lock').showModal();
+    byId('lockForm').onsubmit = async e => {
+      e.preventDefault();
+      siteKey = byId('lockInput').value.trim();
+      try { await readCode(); } catch { code.open = false; }
+      if (!code.open) { byId('lockError').hidden = false; return; }
+      try { localStorage.setItem(KEY_STORE, siteKey); } catch { /* redemandé à la prochaine visite */ }
+      byId('lock').close();
+    };
+    byId('lock').onclose = () => {
+      asking = null;
+      if (code.open) resolve();
+      else reject(new Error(ERROR_TEXT.acces));
+    };
+  });
+}
+
+// Au démarrage : le serveur a-t-il la clé GitHub ? Faut-il un mot de passe ?
+async function startCode() {
+  try {
+    await readCode();
+    if (!code.open) await askPassword();
+  } catch { /* serveur injoignable ou mot de passe refusé : les agents proposent leur code par écrit */ }
+  if (code.ready) for (const [id, list] of Object.entries(chats)) list.forEach(m => m.change && watchChange(id, m));
+}
+
+// === CE QU'UN AGENT ÉCRIT ===
+// <modifier titre="…"><fichier chemin="…"><avant>…</avant><apres>…</apres></fichier></modifier>
+const inner = s => s.replace(/^[ \t]*\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
+function parseChange(attrs, body, closed) {
+  const files = [...body.matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
+    const path = readAttr(about, 'chemin').replace(/^\.?\//, ''), whole = /<contenu>([\s\S]*?)<\/contenu>/i.exec(text);
+    if (whole) return { path, content: `${inner(whole[1])}\n` };
+    return { path, edits: [...text.matchAll(/<avant>([\s\S]*?)<\/avant>\s*<apr[eè]s>([\s\S]*?)<\/apr[eè]s>/gi)].map(([, before, after]) => ({ before: inner(before), after: inner(after) })) };
+  });
+  return { title: readAttr(attrs, 'titre') || 'Changement', files, closed };
+}
+
+const openChange = id => (chats[id] || []).findLast(m => m.change?.state === 'ouvert');
+
+// La version du code à lire : celle de son changement en cours, sinon le vrai code du moment.
+async function codeVersion(id) {
+  if (!code.ready) return 'HEAD';
+  try { return (await (await post('/api/code', { action: 'tete', number: openChange(id)?.change.number })).json()).sha || 'HEAD'; }
+  catch { return 'HEAD'; }
+}
+
+// Applique le changement. Renvoie { change }, ou { error, fixable } si l'agent peut corriger.
+async function sendChange(id, { title, files, closed }) {
+  if (!closed) return { error: 'ta balise <modifier> est coupée, elle n\'a pas de fin. Fais un changement plus petit', fixable: true };
+  if (!files.length || files.some(f => !f.path || (f.edits && !f.edits.length))) return { error: 'il manque un <fichier chemin="…">, ou ses parties <avant> et <apres>', fixable: true };
+  const before = openChange(id);
+  try {
+    const res = await post('/api/code', { action: 'proposer', title: `${nameOf(id)} : ${title}`, files, number: before?.change.number });
+    const data = await res.json();
+    if (!res.ok) return { error: data.error, fixable: data.code === 'edition' };
+    if (before?.change.number === data.number) { before.change.state = 'suite'; save(id, before); }
+    return { change: { ...data, title, paths: files.map(f => f.path), state: 'ouvert', preview: 'attente', since: Date.now() } };
+  } catch (e) { return { error: e.message || ERROR_TEXT.reseau }; }
+}
+
+// === LA VERSION TEST ===
+const watched = new Set();
+async function watchChange(id, m) {
+  const c = m.change;
+  if (watched.has(m.key)) return;
+  watched.add(m.key);
+  while (c.state === 'ouvert' && c.preview === 'attente') {
+    try {
+      const res = await post('/api/code', { action: 'etat', number: c.number });
+      const info = await res.json();
+      if (res.ok && c.state === 'ouvert') Object.assign(c, info);
+    } catch { /* on réessaie juste après */ }
+    if (c.state === 'ouvert' && c.preview === 'attente') {
+      if (Date.now() - c.since > 15 * 60000) c.preview = 'perdue';
+      else await new Promise(r => setTimeout(r, 6000));
+    }
+  }
+  watched.delete(m.key);
+  changed(id, m);
+  if (c.state !== 'ouvert') return;
+  const text = { prete: `La version test est prête : ${c.title}.`, ratee: `La version test ne marche pas : ${c.title}.`, perdue: `Pas de nouvelles de la version test : ${c.title}.` }[c.preview];
+  roomHears(id, { text });
+  notifyBoss(id, text, `${nameOf(id)} attend votre accord`);
+}
+
+function changed(id, m) {
+  save(id, m);
+  refreshChat(id);
+  paintStatus(id);
+  if (byId('codeBox').open) paintCodeBox();
+}
+
+// === LA DÉCISION DU PATRON ===
+async function decideChange(id, m, action) {
+  const c = m.change;
+  c.busy = true;
+  c.error = '';
+  changed(id, m);
+  try {
+    const res = await post('/api/code', { action, number: c.number });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error);
+    c.state = data.state;
+  } catch (e) { c.error = e.message; }
+  c.busy = false;
+  changed(id, m);
+}
+
+const CHANGE_TEXT = {
+  attente: '⏳ La version test se prépare, une à deux minutes…',
+  prete: '🟢 La version test est prête. Regardez-la, puis décidez.',
+  ratee: "⚠️ La version test ne marche pas. Le vrai code n'a pas bougé.",
+  perdue: "⚠️ Vercel ne donne pas de nouvelles de la version test. Le vrai code n'a pas bougé.",
+  valide: '✅ Validé. Ce sera en ligne dans une ou deux minutes.',
+  refuse: "❌ Refusé. Le vrai code n'a pas bougé.",
+  annule: "↩️ Annulé. L'ancienne version revient dans une ou deux minutes.",
+  suite: '⤵️ Complété par un changement plus récent.'
+};
+
+function renderChange(id, m) {
+  const c = m.change, open = c.state === 'ouvert';
+  const button = (action, label, look = '') => `<button type="button" class="${look}" data-change="${action}" data-of="${id}" data-key="${m.key}"${c.busy ? ' disabled' : ''}>${label}</button>`;
+  const buttons = [
+    open && c.preview === 'prete' && c.link && `<a class="see" href="${esc(c.link)}" target="_blank" rel="noopener">👁 Voir la version test</a>`,
+    open && c.preview === 'prete' && button('valider', '✅ Valider', 'yes'),
+    open && c.preview === 'ratee' && button('corriger', `🔧 Demander à ${esc(nameOf(id))} de corriger`, 'yes'),
+    open && c.preview === 'perdue' && button('verifier', '🔄 Vérifier encore'),
+    open && button('refuser', '❌ Refuser'),
+    c.state === 'valide' && button('annuler', '↩️ Revenir en arrière')
+  ].filter(Boolean).join('');
+  return `<div class="change ${open ? c.preview : c.state}">
+    <strong>${esc(c.title)}</strong>
+    <span class="files">${c.paths.map(esc).join(', ')} · <a href="${esc(c.url)}/files" target="_blank" rel="noopener">voir le code</a></span>
+    <span>${c.busy ? '⏳ Un instant…' : CHANGE_TEXT[open ? c.preview : c.state]}</span>
+    ${c.error ? `<span class="wrong">⚠️ ${esc(c.error)}.</span>` : ''}
+    ${buttons ? `<div class="buttons">${buttons}</div>` : ''}</div>`;
+}
+
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-change]');
+  if (!b) return;
+  const id = b.dataset.of, m = chats[id].find(x => x.key === b.dataset.key);
+  if (b.dataset.change === 'corriger') { byId('codeBox').close(); selectAgent(id); bossSays(id, `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
+  else if (b.dataset.change === 'verifier') { m.change.preview = 'attente'; m.change.since = Date.now(); changed(id, m); watchChange(id, m); }
+  else decideChange(id, m, b.dataset.change);
+});
+
+// Ce que l'agent apprend de la décision, à sa prochaine réponse.
+const changeNews = c => `[Système] Ton changement « ${c.title} » : ${{
+  ouvert: { attente: "il est appliqué sur une version test, qui se prépare.", prete: "il est sur une version test. Le patron n'a pas encore décidé.", ratee: 'la version test ne se construit pas : il y a une erreur dans ton code.', perdue: "il est appliqué, mais la version test n'arrive pas." }[c.preview],
+  valide: 'le patron a validé, il est dans le vrai code.', refuse: "le patron a refusé, le vrai code n'a pas changé.",
+  annule: "le patron est revenu en arrière, il n'est plus dans le vrai code.", suite: 'tu l\'as complété ensuite.'
+}[c.state]}`;
+
+// === FENÊTRE « CODE » : le guide de connexion, puis tous les changements ===
+const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new?name=Noteo%20Team&description=Acces%20de%20mes%20agents%20au%20code%20de%20Noteo&target_name=ghbmusicpro-eng&expires_in=366&contents=write&pull_requests=write';
+const VERCEL_PAGE = 'https://vercel.com/ghb16/noteo-teamchat';
+
+function paintCodeBox() {
+  const all = Object.entries(chats).flatMap(([id, list]) => list.filter(m => m.change && m.change.state !== 'suite').map(m => ({ id, m }))).sort((a, b) => (a.m.key < b.m.key ? 1 : -1));
+  const link = (url, label) => `<a href="${url}" target="_blank" rel="noopener">${label}</a>`;
+  const guide = `<p class="hint">Vos agents lisent le vrai code de Noteo. Pour qu'ils puissent aussi le modifier, il manque ${esc(new Intl.ListFormat('fr').format(code.missing))} sur Vercel.</p>
+    <ol class="guide">
+      <li>Créez la clé GitHub avec ${link(TOKEN_PAGE, 'cette page déjà remplie')}. Dans « Repository access », choisissez <b>Only select repositories</b> puis <b>project-noteo</b>. Cliquez sur <b>Generate token</b> et copiez la clé.</li>
+      <li>Ouvrez ${link(`${VERCEL_PAGE}/settings/environment-variables`, 'les réglages de votre site')} et ajoutez <b>GITHUB_TOKEN</b> (la clé copiée) et <b>MOT_DE_PASSE</b> (un mot de passe que vous inventez, 10 caractères au moins).</li>
+      <li>Ouvrez ${link(`${VERCEL_PAGE}/deployments`, 'la liste des déploiements')}. Sur le premier de la liste, cliquez sur <b>⋯</b> puis <b>Redeploy</b>, et rechargez cette page.</li>
+    </ol>`;
+  byId('codeBody').innerHTML = (code.missing.length ? guide : '<p class="hint good">Vos agents peuvent modifier le code de Noteo. Chaque changement passe par une version test, et rien ne bouge dans le vrai code sans votre accord.</p>')
+    + (all.length ? all.map(({ id, m }) => `<div class="change-row">${getAvatar(agentOf(id), 'sm')}<div><span class="hint">${esc(nameOf(id))}, ${esc(dayOf(m).toLowerCase())} à ${esc(m.time)}</span>${renderChange(id, m)}</div></div>`).join('') : '<p class="none">Aucun changement pour le moment.</p>');
+}
+
+byId('codeBtn').addEventListener('click', () => { paintCodeBox(); byId('codeBox').showModal(); });
+byId('codeClose').addEventListener('click', () => byId('codeBox').close());
