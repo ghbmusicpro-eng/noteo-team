@@ -11,6 +11,7 @@
  <div class="logo">
   <svg viewBox="0 0 28 28" fill="none"><rect x="2" y="2" width="24" height="24" rx="6" stroke="currentColor" stroke-width="2"/><path d="M8 14l4 4 8-8" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
   <span>Noteo Team</span>
+  <span class="version" id="version" title="Version en ligne"></span>
  </div>
  <div class="topbar-center"><input class="search-bar" placeholder="Rechercher un agent, une compétence..." id="searchBar"></div>
  <div class="topbar-right">
@@ -19,6 +20,10 @@
 </div>
 <div class="app">
  <div class="sidebar">
+  <div class="side-actions">
+   <button type="button" id="meetBtn" aria-label="Organiser une réunion">👥 <span>Réunion</span></button>
+   <button type="button" id="voicesBtn" aria-label="Choisir les voix">🎙️ <span>Voix</span></button>
+  </div>
   <div class="sidebar-header"><h3>Équipe</h3></div>
   <div class="dept-list" id="deptList"></div>
  </div>
@@ -32,7 +37,7 @@
     <h2>Bienvenue dans Noteo Team</h2>
     <p>Sélectionnez un agent dans la barre latérale pour voir son profil et commencer à discuter. Commencez par <strong>Laïla</strong> pour qu'elle dispatche vos demandes à l'équipe.</p>
    </div>
-   <div id="chatArea" style="display:none">
+   <div class="chat-area" id="chatArea" style="display:none">
     <div class="chat-header" id="chatHeader"></div>
     <div class="chat-messages" id="chatMessages"></div>
     <div class="chat-input-area">
@@ -46,7 +51,33 @@
   </div>
  </div>
 </div>
+<dialog class="panel" id="setup" aria-labelledby="setupTitle">
+ <form id="setupForm">
+  <header><h2 id="setupTitle">Nouvelle réunion</h2><button type="button" class="close" id="setupClose" aria-label="Fermer">✕</button></header>
+  <label class="field">Sujet (facultatif)<input id="setupTopic" placeholder="Par exemple : le son du piano" autocomplete="off"></label>
+  <div class="chips" id="setupDepts"></div>
+  <div class="people" id="setupPeople"></div>
+  <button type="submit" class="primary" id="setupGo"></button>
+ </form>
+</dialog>
+<dialog class="panel wide" id="voices" aria-labelledby="voicesTitle">
+ <header><h2 id="voicesTitle">Les voix de l'équipe</h2><button type="button" class="close" id="voicesClose" aria-label="Fermer">✕</button></header>
+ <p class="hint" data-edge-hint hidden>Ces voix sont gratuites, ce sont celles de votre navigateur. Pour que chaque agent ait une voix bien à lui, ouvrez ce site dans Microsoft Edge.</p>
+ <div class="voice-list" id="voiceList"></div>
+</dialog>
+<dialog class="room" id="room" aria-labelledby="roomTitle">
+ <header><h2 id="roomTitle"></h2><span id="roomTime"></span></header>
+ <div class="seats" id="roomPeople"></div>
+ <div class="room-log" id="roomLog"></div>
+ <div class="room-now"><p id="roomState" role="status"></p><p id="roomHeard"></p><p class="hint" id="roomNote" hidden></p><button type="button" id="roomCut" hidden>✋ Couper la parole</button></div>
+ <form class="room-bar" id="roomForm"><input id="roomInput" placeholder="Parlez, ou écrivez ici…" autocomplete="off" aria-label="Votre message"><button type="submit" id="roomSend">Envoyer</button></form>
+ <footer><button type="button" id="roomMic"></button><button type="button" id="roomSound"></button><button type="button" id="roomGo">💬 Laisser l'équipe discuter</button><button type="button" class="end" id="roomEnd"></button></footer>
+</dialog>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
 <script src="/data.js"></script>
+<script src="/prompts.js"></script>
+<script src="/voice.js"></script>
 <script src="/logic.js"></script>
+<script src="/room.js"></script>
 </body>
 </html>

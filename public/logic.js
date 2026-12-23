@@ -1,666 +1,695 @@
-let currentAgent = null;
+// ============================================================
+// NOTEO TEAM : logique de l'application
+//   1. Modèles            5. Balises écrites par les agents
+//   2. Mémoire            6. Tours de parole et envois
+//   3. Statuts et alertes 7. Affichage
+//   4. Appel au modèle    8. Saisie, dictée, démarrage
+// Les prompts sont dans prompts.js, l'équipe et les photos dans data.js,
+// les voix dans voice.js, les appels et les réunions dans room.js.
+// ============================================================
 
-// === MODEL TIERS: Sonnet for coders/game devs/designers, Haiku for support/coordination ===
+const VERSION = 'v7';
+const BOSS = 'patron';
+
+// === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
+const SONNET = 'claude-sonnet-5-5';
+const HAIKU = 'claude-haiku-5-5';
 const AGENT_MODELS = {
-  // SONNET TIER — codeurs, développeurs de jeux, designers
-  arjun: 'claude-sonnet-5-5',   // Electron & TypeScript
-  megan: 'claude-sonnet-5-5',   // React Front-end
-  kevin: 'claude-sonnet-5-5',   // DevOps
-  tyler: 'claude-sonnet-5-5',   // Audio Engine
-  daniel: 'claude-sonnet-5-5',  // Sound Engineering
-  jessica: 'claude-sonnet-5-5', // 3D WebGL
-  tom: 'claude-sonnet-5-5',     // 3D Animation
-  nina: 'claude-sonnet-5-5',    // Computer Vision
-  mark: 'claude-sonnet-5-5',    // Biomechanics
-  chloe: 'claude-sonnet-5-5',   // Notation Engine
-  victor: 'claude-sonnet-5-5',  // Music Theory (code)
-  zoe: 'claude-sonnet-5-5',     // Game Design
-  lauren: 'claude-sonnet-5-5',  // UI/UX Design
-  jake: 'claude-sonnet-5-5',    // QA Testing
-  sam: 'claude-sonnet-5-5',     // Security
-  // HAIKU TIER — coordination, pédagogie, contenu
-  laila: 'claude-sonnet-5-5',    // Secretary/Router (upgraded)
-  adam: 'claude-haiku-5-5',     // Product Manager
-  emily: 'claude-haiku-5-5',    // Piano Teacher
-  sophie: 'claude-haiku-5-5',   // Instructional Design
-  ethan: 'claude-haiku-5-5',    // Video Content
-  carmen: 'claude-haiku-5-5'    // Translation
+  laila: SONNET,
+  arjun: SONNET, megan: SONNET, kevin: SONNET, tyler: SONNET, daniel: SONNET,
+  jessica: SONNET, tom: SONNET, nina: SONNET, mark: SONNET, chloe: SONNET,
+  victor: SONNET, zoe: SONNET, lauren: SONNET, jake: SONNET, sam: SONNET,
+  adam: HAIKU, emily: HAIKU, sophie: HAIKU, ethan: HAIKU, carmen: HAIKU
 };
 
-// === NOTEO PROJECT BIBLE — injected into every agent's system prompt ===
-const NOTEO_BIBLE = `
-=== NOTEO — BIBLE DU PROJET (tu connais ce code) ===
+// Garde-fous de dépense
+const MAX_PARALLEL = 5;        // appels en même temps
+const MAX_HISTORY = 20;        // messages relus à chaque réponse
+const MAX_READ_ROUNDS = 2;     // allers-retours de lecture par réponse
+const MAX_FILES = 4;           // fichiers par lecture
+const MAX_READ_CHARS = 100000; // caractères de code lus par réponse
+const MAX_COLLEAGUES = 4;      // collègues consultés par réponse
 
-NOTEO est un "Duolingo for piano" — app desktop (Electron + Vite + TypeScript) pour apprendre le piano.
-Propriétaire: francophone, basé aux US, Windows 11, clavier MIDI.
+const REPO_RAW = 'https://raw.githubusercontent.com/ghbmusicpro-eng/project-noteo/HEAD/';
 
-ARCHITECTURE:
-- electron/main.cjs, preload.cjs — shell Electron
-- src/main.ts — point d'entrée, expose window.noteo
-- src/core/ — logique pure (testée unitairement):
-  • types.ts — modèle de données: Piece{id,title,composer,notes,measures,bpm,keyFifths,mode,timeSig,pedals,marks,tempoMap}, Note{midi,start,dur,staff,voice,measure,vel,art,fingering...}, Measure, ScoreMark
-  • musicxml-import.ts / midi-import.ts — importeurs (pédales: <pedal>, CC64 MIDI)
-  • chunker.ts — découpage en sections de pratique (0.5-4 mesures)
-  • analysis.ts — calcul de difficulté
-  • evaluator.ts — scoring pitch+rythme, WaitMode
-  • practice.ts — PracticeLoop avec slow catch-up (après N erreurs, tempo 50%)
-  • warmup.ts — gammes d'échauffement
-  • ranks.ts — système de rangs: Rookie→Apprentice→Intermediate→Advanced→Pro→Virtuoso→Maestro (XP + pièces maîtrisées)
-  • pitch.ts — détection de hauteur YIN (micro)
-  • store.ts — Profile + Settings dans localStorage
-  • library.ts — 4 pièces public domain incluses
-  • fingering.ts — doigtés par programmation dynamique (1=pouce...5; staff1=main droite, staff2=main gauche)
-  • theory.ts — intervalles, gammes/modes, tonalités, chiffres romains, cadences
-  • chords.ts — reconnaissance d'accords par pitch-class sets
-  • training.ts — dictées/lecture, grading, transcription monophonique
-  • runner.ts — jeu type jumping character avec reconnaissance d'accords
-  • score-data.ts — modèle étendu: clé/temps par mesure, tempo map, articulations, ornements, dynamiques
-  • export.ts — export MusicXML/MIDI
-  • tempo.ts — courbe tempo (rit./rall./accel./a tempo)
-  • ornaments.ts — trilles, mordants, tours, grâces, trémolo, arpèges
-  • engrave.ts — règles de gravure (direction hampe, poutres, accords)
-  • quantize.ts — quantification MIDI performé (estimation pulse + PLL)
+// === 2. MÉMOIRE : les conversations restent après un rechargement de la page ===
+const STORE = 'noteo-team-v6';
+const chats = chatHistories;   // déclaré dans data.js : { idAgent: [messages] }
+let unread = {};               // messages non lus par agent
+let currentAgent = null;
+const working = {};            // tâches en cours par agent
+const retries = new Map();     // message d'erreur -> fonction pour réessayer
 
-- src/ui/ — interface:
-  • app.ts — classe App: onboarding, home, library/import, intro, warm-up, practice, rank, settings
-  • session.ts — PracticeSession (plan de sections, focus loop sur mesures faibles)
-  • staff.ts — rendu canvas custom (glyphes SMuFL Bravura, clé/temps, titre, pédales, scroll virtuel)
-  • keyboard.ts — piano à l'écran: touches pressées colorées + labels, overlay mains avec doigtés
-  • hand3d.ts — mains 3D (Three.js + FBXLoader, IK cinématique inverse)
-  • falling.ts — mode falling notes
-  • activities.ts — trainer notation (dictée, lecture)
-  • score-tools.ts — éditeur de correction par mesure
-  • games.ts, chordrun.ts — hub jeux + jeu jumping character
-
-- src/io/ — entrées/sorties:
-  • audio.ts — Web Audio: synth fallback, limiteur, 3 sons métronome, playSequence avec métronome live
-  • sampler.ts — lecteur d'échantillons avec vélocité + pédale sustain
-  • inputs.ts — entrées MIDI/micro/clavier, CC64 pédale
-  • coach.ts — coach vocal: clips pré-rendus (Kokoro) ou speechSynthesis
-  • pdf.ts — import PDF via Audiveris (OMR)
-
-- src/i18n/strings.ts — chaînes EN/FR/ES (mêmes clés dans les trois objets)
-
-SONS: Piano (Salamander CC BY 3.0), Rhodes (jRhodes3d CC BY 4.0), Guitare (Shinyguitar CC0). Échantillons Opus dans public/instruments/.
-COACH: clips Kokoro-82M (Apache-2.0) dans public/voices/{en,fr,es}.
-FONT NOTATION: Bravura (SIL OFL 1.1).
-
-THÈME VISUEL: Purple/violet (bg #3b1c5a, cards #4a2575, accents #9b5de5→#c77dff, texte blanc). Police: Baloo 2.
-
-COMMANDES:
-npm install → npx tsc --noEmit → npx vitest run → npx vite build → npx electron-builder --win dir
-
-BACKLOG: cours vidéo harmonie, import PDF amélioré, repeats/D.C./D.S., 8va, tutorial tour, éditeur de notes.
-
-QUAND TU PROPOSES DU CODE, utilise ce format:
-📁 Fichier: src/chemin/fichier.ts
-\`\`\`typescript
-// code ici
-\`\`\`
-Le patron copiera le code dans le bon fichier via GitHub.
-
-=== ÉQUIPE NOTEO — QUI FAIT QUOI ===
-Tu fais partie d'une équipe de 21 agents. Laïla (secrétaire) coordonne et transmet les messages entre vous et le patron.
-
-DÉPARTEMENTS:
-• Core Dev: Arjun (Electron/TS), Megan (React), Kevin (DevOps)
-• Audio & Son: Tyler (Audio/MIDI), Daniel (Samples/Son)
-• 3D & Vision: Jessica (WebGL/3D), Tom (Animation), Nina (Vision), Mark (Biomécanique)
-• Musique: Emily (Prof piano), Victor (Théorie), Chloé (Notation/Partitions)
-• Pédagogie & Contenu: Sophie (Design pédagogique), Zoé (Gamification), Ethan (Vidéo), Carmen (Traduction)
-• Design: Lauren (UI/UX)
-• Qualité & Sécu: Jake (QA/Tests), Sam (Cybersécurité)
-• Produit: Adam (Product Manager)
-
-COMMENT COLLABORER: Si ta réponse concerne le domaine d'un collègue, mentionne-le par son prénom. Ex: "Pour l'UI, Lauren pourrait..." ou "Tyler, côté audio, devrait vérifier la latence." Le patron verra ta suggestion et pourra transmettre.
-
-=== FIN DE LA BIBLE ===
-`;
-
-function getAvatar(agent, size='sm') {
-  const photo = PHOTOS[agent.id];
-  if (photo) {
-    const cls = size === 'sm' ? 'agent-avatar-sm' : size === 'md' ? '' : '';
-    if (size === 'sm') return `<img class="agent-avatar-sm${agent.secretary?' secretary':''}" src="${photo}" alt="${agent.name}">`;
-    if (size === 'md') return `<img class="chat-header-avatar" src="${photo}" alt="${agent.name}" style="width:36px;height:36px;border-radius:50%;object-fit:cover">`;
-    if (size === 'lg') return `<img class="profile-avatar${agent.secretary?' secretary':''}" src="${photo}" alt="${agent.name}">`;
+function loadSaved() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE)) || {};
+    Object.assign(chats, saved.chats);
+    unread = saved.unread || {};
+  } catch { /* stockage indisponible : on démarre à vide */ }
+  for (const list of Object.values(chats)) {
+    for (const m of list) {
+      delete m.pending;
+      if (m.sent && m.sent.state === 'wait') m.sent.state = 'cut';
+    }
   }
-  const colors = ['#6366f1','#ec4899','#14b8a6','#f59e0b','#10b981','#8b5cf6','#ef4444'];
-  const c = colors[agent.name.charCodeAt(0) % colors.length];
-  const initials = agent.name.charAt(0);
-  if (size === 'sm') return `<div class="avatar-initials sm" style="background:${c}">${initials}</div>`;
-  if (size === 'md') return `<div class="avatar-initials md" style="background:${c}">${initials}</div>`;
-  if (size === 'lg') return `<div class="avatar-initials lg" style="background:${c}">${initials}</div>`;
+}
+
+let saveTimer;
+function save() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      const trimmed = Object.fromEntries(Object.entries(chats).map(([id, list]) => [id, list.slice(-80)]));
+      localStorage.setItem(STORE, JSON.stringify({ chats: trimmed, unread }));
+    } catch { /* stockage plein ou bloqué : l'app marche quand même */ }
+  }, 150);
+}
+
+const agentOf = id => AGENTS.find(a => a.id === id);
+const nameOf = id => (id === BOSS ? 'le patron' : agentOf(id)?.name || id);
+const plain = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[‘’]/g, "'").toLowerCase().trim();
+const now = () => new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+
+function addMessage(id, message) {
+  const m = { key: Date.now().toString(36) + Math.random().toString(36).slice(2, 7), time: now(), ...message };
+  (chats[id] ||= []).push(m);
+  save();
+  refreshChat(id);
+  return m;
+}
+
+// === 3. STATUTS ET ALERTES ===
+// Vert : disponible. Bleu qui clignote : travaille. Bleu fixe : nouveau message. Rouge : attend ton accord.
+const STATUS_LABEL = {
+  working: 'Travaille', 'needs-approval': 'Attend votre accord', 'has-message': 'Nouveau message', '': 'Disponible'
+};
+const waitsForApproval = id => (chats[id] || []).some(m => m.approval && !m.approvalDone);
+
+function statusOf(id) {
+  if (working[id] > 0) return 'working';
+  if (waitsForApproval(id)) return 'needs-approval';
+  if (unread[id] > 0) return 'has-message';
+  return '';
+}
+
+function paintStatus(id) {
+  const item = document.querySelector(`.agent-item[data-id="${id}"]`);
+  if (!item) return;
+  const status = statusOf(id);
+  const dot = item.querySelector('.online-dot');
+  dot.className = `online-dot ${status}`.trim();
+  dot.title = STATUS_LABEL[status];
+  const badge = item.querySelector('.notif-badge');
+  badge.hidden = !unread[id];
+  badge.textContent = unread[id] || '';
+  const total = Object.values(unread).reduce((a, b) => a + b, 0);
+  document.title = (total ? `(${total}) ` : '') + 'Noteo Team';
+}
+
+function setWorking(id, delta) {
+  working[id] = Math.max(0, (working[id] || 0) + delta);
+  paintStatus(id);
+  refreshChat(id);
+}
+
+const isOnScreen = id => currentAgent?.id === id && !document.hidden;
+
+function markRead(id) {
+  if (!unread[id]) return;
+  delete unread[id];
+  save();
+  paintStatus(id);
+}
+
+// Prévient le patron qu'un agent lui a écrit, sauf s'il est déjà en train de lire cette conversation.
+function notifyBoss(id, text, title) {
+  if (isOnScreen(id)) return paintStatus(id);
+  unread[id] = (unread[id] || 0) + 1;
+  save();
+  paintStatus(id);
+  showToast(id, text, title);
+}
+
+function showToast(id, text, title) {
+  const box = document.getElementById('toasts');
+  const el = document.createElement('button');
+  el.type = 'button';
+  el.className = 'toast' + (waitsForApproval(id) ? ' urgent' : '');
+  el.dataset.id = id;
+  el.innerHTML = `${getAvatar(agentOf(id), 'sm')}<span class="toast-text"><strong>${esc(title)}</strong><span>${esc(excerpt(text))}</span></span>`;
+  const close = () => el.remove();
+  el.addEventListener('click', () => { close(); selectAgent(id); });
+  box.append(el);
+  while (box.children.length > 4) box.firstElementChild.remove();
+  const arm = () => setTimeout(close, 9000);
+  if (document.hidden) document.addEventListener('visibilitychange', arm, { once: true });
+  else arm();
+}
+
+// === 4. APPEL AU MODÈLE ===
+let running = 0;
+const queue = [];
+async function withSlot(fn) {
+  while (running >= MAX_PARALLEL) await new Promise(resolve => queue.push(resolve));
+  running++;
+  try { return await fn(); }
+  finally { running--; queue.shift()?.(); }
+}
+
+const ERROR_TEXT = {
+  cle: 'la clé API est refusée par le fournisseur',
+  credits: "il n'y a plus de crédits chez le fournisseur",
+  surcharge: 'le fournisseur est surchargé en ce moment',
+  vide: 'le modèle a renvoyé une réponse vide',
+  modele: 'le fournisseur a refusé la demande',
+  reseau: 'la connexion a été coupée'
+};
+
+const callModel = (id, messages, think, oral) =>
+  askModel({ model: AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think });
+
+function askModel(request) {
+  const body = JSON.stringify(request);
+  return withSlot(async () => {
+    for (let attempt = 1; ; attempt++) {
+      let data = null;
+      try {
+        const res = await fetch('/api/chat', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+        data = await res.json();
+        if (res.ok && data.reply) return data.reply;
+      } catch { /* réseau coupé ou réponse illisible : traité juste après */ }
+      const code = data?.code || 'reseau';
+      if (attempt === 1 && code !== 'cle' && code !== 'credits') {
+        await new Promise(r => setTimeout(r, 1200));
+        continue;
+      }
+      throw new Error(ERROR_TEXT[code] || ERROR_TEXT.reseau);
+    }
+  });
+}
+
+// === 5. BALISES ÉCRITES PAR LES AGENTS ===
+// <envoyer a="...">…</envoyer>   <lire>…</lire>   <accord>…</accord>   <reunion avec="...">…</reunion>
+const readAttr = (attrs, name) => {
+  const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|“([^”]*)”|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? m[4]).trim() : '';
+};
+
+function parseTags(raw) {
+  const sends = [], reads = [];
+  let approval = '', meeting = null;
+  const text = raw
+    .replace(/<envoyer\b([^>]*)>([\s\S]*?)(?:<\/envoyer>|$)/gi, (_, attrs, message) => {
+      const who = readAttr(attrs, '[aà]');
+      // Écrire au patron, c'est répondre normalement : on garde le texte.
+      if (who && /^(le )?(patron|boss)$/.test(plain(who))) return `\n${message.trim()}\n`;
+      if (who && message.trim()) sends.push({ to: who, message: message.trim(), back: /^oui$/i.test(readAttr(attrs, 'retour')) });
+      return '';
+    })
+    .replace(/<lire>([\s\S]*?)(?:<\/lire>|$)/gi, (_, list) => {
+      reads.push(...list.split(/[\n,]+/).map(p => p.trim().replace(/^\.?\//, '')).filter(Boolean));
+      return '';
+    })
+    .replace(/<accord>([\s\S]*?)(?:<\/accord>|$)/gi, (_, what) => { approval = what.trim(); return ''; })
+    .replace(/<reunion\b([^>]*)>([\s\S]*?)(?:<\/reunion>|$)/gi, (_, attrs, topic) => { meeting = { with: readAttr(attrs, 'avec'), topic: topic.trim() }; return ''; })
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting };
+}
+
+// « daniel », « Tyler et Daniel », « Audio & MIDI », « tous » -> liste d'agents
+function resolveRecipients(to, sender) {
+  const ids = new Set(), unknown = [];
+  for (const part of to.split(/\s*(?:,|;|\bet\b|\band\b)\s*/i).filter(Boolean)) {
+    const p = plain(part);
+    const agent = AGENTS.find(a => a.id === p || plain(a.name) === p);
+    // « le département musique », « l'équipe audio » : on ne garde que le nom du département
+    const team = p.replace(/^(?:toute? )?(?:le |la |l')?(?:departement|equipe|service) (?:de la |de l'|du |des |de |d')?/, '');
+    const dept = DEPTS.find(d => plain(d.name) === team || plain(d.name).split(/\s*&\s*/).includes(team));
+    if (agent) ids.add(agent.id);
+    else if (/^(tous|toutes|tout le monde|(toute )?l'equipe|equipe|all|everyone)$/.test(p)) AGENTS.forEach(a => a.secretary || ids.add(a.id));
+    else if (dept) AGENTS.forEach(a => a.dept === dept.name && !a.secretary && ids.add(a.id));
+    else unknown.push(part);
+  }
+  ids.delete(sender);
+  return { ids: [...ids], unknown };
+}
+
+// Un agent qui annonce un envoi sans mettre la balise n'a rien envoyé : on le détecte pour le faire corriger.
+const SAYS_SENDING = new RegExp("\\b(?:je (?:le |la |les |l'|lui |leur )*(?:transmets|envoie|previens|relaie|contacte|fais suivre|fais passer|passe)"
+  + "|je vais (?:le |la |les |l'|lui |leur )*(?:transmettre|envoyer|prevenir|relayer|contacter|faire suivre|faire passer|passer|demander)"
+  + "|c'est (?:transmis|envoye|parti)|message (?:transmis|envoye))\\b");
+function claimsSending(id, text) {
+  const t = plain(text);
+  if (!SAYS_SENDING.test(t) || t.endsWith('?')) return false;
+  return id === 'laila' || AGENTS.some(a => a.id !== id && new RegExp(`\\b${plain(a.name)}\\b`).test(t));
+}
+
+async function readFiles(paths, budget) {
+  let left = budget;
+  const parts = await Promise.all(paths.map(async path => {
+    try {
+      if (!/^[\w./@-]+$/.test(path) || path.includes('..')) throw new Error('chemin invalide');
+      const res = await fetch(REPO_RAW + path);
+      if (!res.ok) throw new Error(res.status === 404 ? "ce fichier n'existe pas" : `erreur ${res.status}`);
+      return { path, body: await res.text() };
+    } catch (e) { return { path, error: e.message }; }
+  }));
+  const text = parts.map(({ path, body, error }) => {
+    if (error) return `=== ${path} : lecture impossible (${error}) ===`;
+    const shown = body.slice(0, Math.max(0, left));
+    left -= shown.length;
+    return `=== ${path}${shown.length < body.length ? ` (début seulement, ${shown.length} caractères sur ${body.length})` : ''} ===\n${shown}`;
+  }).join('\n\n');
+  return { text, left, failed: parts.filter(p => p.error).map(p => p.path) };
+}
+
+// === 6. TOURS DE PAROLE ET ENVOIS ===
+
+// Ce que le modèle relit : ses propres messages d'un côté, tout ce qu'il a reçu de l'autre.
+function asApiMessage(id, m) {
+  if (m.sent) {
+    const { to, message, state, reply, back } = m.sent, who = nameOf(to);
+    const outcome = {
+      wait: 'Pas encore de réponse.',
+      ok: back ? 'Sa réponse est plus bas.' : `${who} a répondu directement au patron : « ${reply} »`,
+      fail: `${who} n'a pas pu répondre (panne technique).`,
+      cut: "La réponse n'est jamais arrivée (page rechargée)."
+    }[state];
+    return { role: 'user', content: `[Système] Ton message est bien parti à ${who} : « ${message} ». ${outcome}` };
+  }
+  if (m.from === id) return { role: 'assistant', content: m.raw || m.text };
+  if (m.api) return { role: 'user', content: m.api };
+  if (m.from === BOSS) return { role: 'user', content: `[Message du patron]\n${m.text}` };
+  return null; // lignes purement visuelles : lectures, erreurs
+}
+
+function contextFor(id, trigger) {
+  return (chats[id] || [])
+    .filter(m => m !== trigger && !m.pending)
+    .slice(-MAX_HISTORY)
+    .map(m => asApiMessage(id, m))
+    .filter(Boolean);
+}
+
+// Un agent ne traite qu'un message à la fois, dans l'ordre d'arrivée.
+const lines = {};
+function inLine(id, fn) {
+  const next = (lines[id] || Promise.resolve()).then(fn);
+  lines[id] = next.catch(() => {});
+  return next;
+}
+
+// Fait répondre un agent à un message. Renvoie son texte final, ou null en cas de panne.
+async function speak(id, trigger, options = {}) {
+  const result = await inLine(id, () => takeTurn(id, trigger, options));
+  if (!result) return null;
+  return (await result.followUp) || result.text;
+}
+
+async function takeTurn(id, trigger, options) {
+  const { to = BOSS, canSend = true, oral = false } = options;
+  delete trigger.pending;
+  setWorking(id, 1);
+  try {
+    const base = [...contextFor(id, trigger), asApiMessage(id, trigger)];
+    const extra = [], sends = [];
+    let approval = '', rounds = 0, budget = MAX_READ_CHARS, corrected = false, raw, out;
+
+    for (;;) {
+      raw = await callModel(id, [...base, ...extra], rounds > 0, oral);
+      out = parseTags(raw);
+      if (canSend) sends.push(...out.sends);
+      approval = out.approval || approval;
+
+      if (out.reads.length && rounds < MAX_READ_ROUNDS) {
+        rounds++;
+        const line = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.join(', ')}` });
+        const files = await readFiles(out.reads, budget);
+        budget = files.left;
+        if (files.failed.length) { line.info += ` (introuvable : ${files.failed.join(', ')})`; refreshChat(id); }
+        const last = rounds === MAX_READ_ROUNDS || budget <= 0;
+        extra.push({ role: 'assistant', content: raw }, {
+          role: 'user',
+          content: `[Système] Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}`
+        });
+        continue;
+      }
+      if (canSend && !corrected && !sends.length && !out.meeting && claimsSending(id, out.text)) {
+        corrected = true;
+        extra.push({ role: 'assistant', content: raw }, {
+          role: 'user',
+          content: "[Système] Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi."
+        });
+        continue;
+      }
+      break;
+    }
+
+    let invite = null;
+    if (out.meeting && to === BOSS) {
+      const { ids, unknown } = resolveRecipients(out.meeting.with, '');
+      if (ids.length) invite = { ids, topic: out.meeting.topic };
+      if (unknown.length) addMessage(id, { info: `⚠️ Personne ne porte ce nom dans l'équipe : ${unknown.join(', ')}` });
+    }
+    if (!out.text && !sends.length && !approval && !invite) throw new Error(ERROR_TEXT.vide);
+    if (out.text || approval || invite) {
+      const m = addMessage(id, { from: id, to, text: out.text, raw, ...(approval && { approval }), ...(invite && { invite }) });
+      if (to === BOSS) {
+        roomHears(id, m);
+        notifyBoss(id, out.text || approval || 'La réunion est prête.', approval ? `${nameOf(id)} attend votre accord` : `${nameOf(id)} vous a écrit`);
+      }
+    }
+    if (canSend && !sends.length && corrected && claimsSending(id, out.text)) {
+      addMessage(id, { info: `⚠️ En réalité, rien n'est parti. Redites à ${nameOf(id)} à qui envoyer le message.` });
+    }
+    return { text: out.text, followUp: sends.length ? sendAll(id, sends) : null };
+  } catch (error) {
+    const m = addMessage(id, { error: `${nameOf(id)} n'a pas pu répondre : ${error.message}.` });
+    retries.set(m.key, () => {
+      chats[id] = chats[id].filter(x => x !== m);
+      retries.delete(m.key);
+      return speak(id, trigger, options);
+    });
+    refreshChat(id);
+    if (to === BOSS) notifyBoss(id, m.error, 'Problème technique');
+    return null;
+  } finally {
+    setWorking(id, -1);
+  }
+}
+
+// Livre pour de vrai les messages écrits dans les balises, tous en même temps.
+async function sendAll(from, sends) {
+  const forBoss = from === 'laila'; // Laïla transmet au nom du patron : on répond au patron, pas à elle
+  const jobs = [];
+  for (const s of sends) {
+    const { ids, unknown } = resolveRecipients(s.to, from);
+    for (const who of unknown) {
+      addMessage(from, {
+        info: `⚠️ Rien envoyé à « ${who} » : personne ne porte ce nom dans l'équipe`,
+        api: `[Système] Échec : personne ne s'appelle « ${who} » dans l'équipe. Rien n'a été envoyé à ce nom.`
+      });
+    }
+    for (const to of ids) jobs.push({ to, message: s.message, back: s.back || !forBoss });
+  }
+  const list = forBoss ? jobs : jobs.slice(0, MAX_COLLEAGUES);
+  const wantsAnswers = list.some(j => j.back);
+  if (wantsAnswers) setWorking(from, 1);
+  try {
+    // Un envoi à beaucoup de monde ne déclenche pas de discussions en chaîne.
+    const answers = await Promise.all(list.map(job => deliver(from, job, forBoss, forBoss && list.length <= 3)));
+    const useful = answers.filter(a => a.back);
+    if (!useful.length) return null;
+    const trigger = addMessage(from, {
+      hidden: true, pending: true,
+      api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\nÉcris maintenant ta réponse au patron en t'appuyant dessus.`
+    });
+    return await speak(from, trigger, { canSend: false });
+  } finally {
+    if (wantsAnswers) setWorking(from, -1);
+  }
+}
+
+async function deliver(from, { to, message, back }, forBoss, canSend) {
+  const line = addMessage(from, { sent: { to, message, state: 'wait', back } });
+  if (forBoss) settleApprovals(to);
+  const inbox = addMessage(to, {
+    from, text: message, pending: true, viaLaila: forBoss,
+    api: forBoss
+      ? `[Message du patron, transmis par Laïla]\n${message}`
+      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Système] Réponds à ${nameOf(from)}, pas au patron, en quelques phrases.`
+  });
+  const reply = await speak(to, inbox, { to: forBoss ? BOSS : from, canSend });
+  line.sent.state = reply ? 'ok' : 'fail';
+  line.sent.reply = reply || '';
+  save();
+  refreshChat(from);
+  return { to, reply, back };
+}
+
+// Dès que le patron parle à un agent, directement ou via Laïla, sa demande d'accord est considérée comme traitée.
+function settleApprovals(id) {
+  for (const m of chats[id] || []) if (m.approval) m.approvalDone = true;
+}
+
+// Le patron écrit à un agent.
+function bossSays(id, text, options) {
+  settleApprovals(id);
+  const m = addMessage(id, { from: BOSS, text, pending: true });
+  paintStatus(id);
+  return speak(id, m, options);
+}
+
+// === 7. AFFICHAGE ===
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const excerpt = (s, n = 110) => {
+  const t = String(s).replace(/```[\s\S]*?(```|$)/g, '[code]').replace(/[*`#]/g, '').replace(/\s+/g, ' ').trim();
+  return t.length > n ? t.slice(0, n).trimEnd() + '…' : t;
+};
+
+// Mise en forme simple : blocs de code, gras, titres, listes. Tout le reste est affiché tel quel.
+function formatText(text) {
+  const blocks = [];
+  const withoutCode = String(text).replace(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g, (_, code) => `\u0001${blocks.push(code.replace(/\n$/, '')) - 1}\u0002`);
+  return esc(withoutCode)
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/^#{1,4}\s+(.+)$/gm, '<strong>$1</strong>')
+    .replace(/^[ \t]*[-*]\s+/gm, '• ')
+    .replace(/\n*\u0001(\d+)\u0002\n*/g, (_, i) => `<pre><code>${esc(blocks[i])}</code></pre>`);
+}
+
+function getAvatar(agent, size = 'sm') {
+  const photo = PHOTOS[agent.id];
+  const sec = agent.secretary ? ' secretary' : '';
+  if (photo) {
+    if (size === 'sm') return `<img class="agent-avatar-sm${sec}" src="${photo}" alt="">`;
+    if (size === 'md') return `<img class="chat-header-avatar" src="${photo}" alt="">`;
+    return `<img class="profile-avatar${sec}" src="${photo}" alt="${esc(agent.name)}">`;
+  }
+  const colors = ['#6366f1', '#ec4899', '#14b8a6', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444'];
+  return `<div class="avatar-initials ${size}" style="background:${colors[agent.name.charCodeAt(0) % colors.length]}">${agent.name.charAt(0)}</div>`;
 }
 
 function renderSidebar() {
-  const list = document.getElementById('deptList');
-  let html = '';
-  DEPTS.forEach(dept => {
-    const agents = AGENTS.filter(a => a.dept === dept.name);
-    html += `<div class="dept-group">
+  document.getElementById('deptList').innerHTML = DEPTS.map(dept => `
+    <div class="dept-group">
       <div class="dept-title open" onclick="this.classList.toggle('open');this.nextElementSibling.style.display=this.classList.contains('open')?'block':'none'">
-        <span class="arrow">▶</span> <span>${dept.icon} ${dept.name}</span>
+        <span class="arrow">▶</span> <span>${dept.icon} ${esc(dept.name)}</span>
       </div>
-      <div class="dept-agents">`;
-    agents.forEach(a => {
-      html += `<div class="agent-item" data-id="${a.id}" onclick="selectAgent('${a.id}')">
-        ${getAvatar(a,'sm')}
-        <div class="agent-info-sm">
-          <div class="agent-name-sm">${a.name}</div>
-          <div class="agent-role-sm">${a.role}</div>
-        </div>
-        <div class="online-dot"></div>
-        <div class="notif-badge" id="notif-${a.id}" style="display:none">!</div>
-      </div>`;
-    });
-    html += `</div></div>`;
-  });
-  list.innerHTML = html;
+      <div class="dept-agents">${AGENTS.filter(a => a.dept === dept.name).map(a => `
+        <div class="agent-item" data-id="${a.id}" onclick="selectAgent('${a.id}')">
+          <div class="avatar-wrap">${getAvatar(a, 'sm')}<span class="online-dot"></span></div>
+          <div class="agent-info-sm">
+            <div class="agent-name-sm">${esc(a.name)}</div>
+            <div class="agent-role-sm">${esc(a.role)}</div>
+          </div>
+          <span class="notif-badge" hidden></span>
+        </div>`).join('')}
+      </div>
+    </div>`).join('');
+  AGENTS.forEach(a => paintStatus(a.id));
 }
 
 function renderProfile(agent) {
-  const panel = document.getElementById('profilePanel');
-  const content = document.getElementById('profileContent');
-  panel.style.display = 'flex';
-
-  let badgesHtml = '';
-  if (agent.badges) {
-    agent.badges.forEach((b, i) => {
-      badgesHtml += `<span class="badge ${agent.badgeClasses[i] || 'badge-senior'}">${b}</span>`;
-    });
-  }
-
-  let collabsHtml = '';
-  if (agent.collabs) {
-    agent.collabs.forEach(cid => {
-      const ca = AGENTS.find(a => a.id === cid);
-      if (ca) collabsHtml += `<span class="collab-tag" onclick="selectAgent('${cid}')">${ca.name}</span>`;
-    });
-  }
-
-  content.innerHTML = `
+  document.getElementById('profilePanel').style.display = 'flex';
+  const badges = (agent.badges || []).map((b, i) => `<span class="badge ${agent.badgeClasses[i] || 'badge-senior'}">${esc(b)}</span>`).join('');
+  const collabs = (agent.collabs || []).filter(agentOf).map(id => `<span class="collab-tag" onclick="selectAgent('${id}')">${esc(nameOf(id))}</span>`).join('');
+  document.getElementById('profileContent').innerHTML = `
     <div class="profile-header">
-      ${getAvatar(agent,'lg')}
-      <div class="profile-name">${agent.name}</div>
-      <div class="profile-title">${agent.role}</div>
-      <div class="profile-dept">${agent.dept}</div>
-      <div class="profile-badges">${badgesHtml}</div>
+      ${getAvatar(agent, 'lg')}
+      <div class="profile-name">${esc(agent.name)}</div>
+      <div class="profile-title">${esc(agent.role)}</div>
+      <div class="profile-dept">${esc(agent.dept)}</div>
+      <div class="profile-badges">${badges}</div>
     </div>
-    <div class="profile-bio">${agent.bio}</div>
-    <div class="profile-section">
-      <h4>Compétences</h4>
-      <ul>${agent.skills.map(s => `<li>${s}</li>`).join('')}</ul>
-    </div>
-    <div class="profile-section">
-      <h4>Collabore avec</h4>
-      <div class="collab-tags">${collabsHtml}</div>
-    </div>`;
+    <div class="profile-bio">${esc(agent.bio)}</div>
+    <div class="profile-section"><h4>Compétences</h4><ul>${agent.skills.map(s => `<li>${esc(s)}</li>`).join('')}</ul></div>
+    <div class="profile-section"><h4>Voix</h4>${voiceControls(agent.id)}</div>
+    <div class="profile-section"><h4>Collabore avec</h4><div class="collab-tags">${collabs}</div></div>`;
 }
 
-function renderChat(agent) {
-  document.getElementById('welcomeScreen').style.display = 'none';
-  const chatArea = document.getElementById('chatArea');
-  chatArea.style.display = 'flex';
-  chatArea.style.flexDirection = 'column';
-  chatArea.style.flex = '1';
-  chatArea.style.overflow = 'hidden';
-
-  const header = document.getElementById('chatHeader');
-  const modelTier = AGENT_MODELS[agent.id] || 'claude-haiku-5-5';
-  const tierLabel = modelTier.includes('sonnet') ? '⚡ Sonnet' : '💬 Haiku';
-  const tierColor = modelTier.includes('sonnet') ? '#f59e0b' : '#6366f1';
-  header.innerHTML = `
-    ${getAvatar(agent,'md')}
+function renderHeader(agent) {
+  const sonnet = AGENT_MODELS[agent.id] === SONNET;
+  document.getElementById('chatHeader').innerHTML = `
+    ${getAvatar(agent, 'md')}
     <div class="chat-header-info">
-      <h3>${agent.name} <span style="font-size:11px;background:${tierColor};padding:2px 8px;border-radius:10px;font-weight:400;vertical-align:middle">${tierLabel}</span></h3>
-      <span>${agent.role}</span>
+      <h3>${esc(agent.name)} <span class="tier ${sonnet ? 'tier-sonnet' : 'tier-haiku'}">${sonnet ? '⚡ Sonnet' : '💬 Haiku'}</span></h3>
+      <span>${esc(agent.role)}</span>
     </div>
     <div class="chat-actions">
-      <button class="chat-action-btn" onclick="assignTask()">📋 Assigner tâche</button>
-      <button class="chat-action-btn" onclick="clearChat()">🗑️ Effacer</button>
+      <button class="chat-action-btn call" onclick="startRoom(['${agent.id}'])" aria-label="Appeler">📞 <span>Appeler</span></button>
+      <button class="chat-action-btn" onclick="assignTask()" aria-label="Assigner une tâche">📋 <span>Assigner tâche</span></button>
+      <button class="chat-action-btn" onclick="clearChat()" aria-label="Effacer la conversation">🗑️ <span>Effacer</span></button>
     </div>`;
-
-  const messages = document.getElementById('chatMessages');
-  if (!chatHistories[agent.id]) {
-    chatHistories[agent.id] = [];
-    if (agent.secretary) {
-      chatHistories[agent.id].push({
-        type:'agent',
-        text:`Bonjour ! Je suis ${agent.name}, votre assistante. Dites-moi ce dont vous avez besoin et je transmettrai aux bons membres de l'équipe. Vous pouvez me décrire votre besoin et je me charge de dispatcher.`,
-        time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})
-      });
-    } else {
-      chatHistories[agent.id].push({
-        type:'agent',
-        text:`Bonjour ! Je suis ${agent.name}, ${agent.role.toLowerCase()}. Comment puis-je vous aider sur le projet Noteo ?`,
-        time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})
-      });
-    }
-  }
-  renderMessages(agent.id);
 }
 
-function renderMessages(agentId) {
-  const messages = document.getElementById('chatMessages');
-  messages.innerHTML = chatHistories[agentId].map(m =>
-    `<div class="msg ${m.type}">${m.text}<span class="time">${m.time}</span></div>`
-  ).join('');
-  messages.scrollTop = messages.scrollHeight;
+function renderSentLine(m) {
+  const { to, state, reply } = m.sent, who = `<strong>${esc(nameOf(to))}</strong>`;
+  const text = {
+    wait: `📨 Envoyé à ${who}, réponse en cours…`,
+    ok: `✅ ${who} a répondu : « ${esc(excerpt(reply))} »`,
+    fail: `⚠️ ${who} n'a pas pu répondre`,
+    cut: `⏸️ Envoyé à ${who}, réponse interrompue par le rechargement de la page`
+  }[state];
+  return `<button type="button" class="msg system link" data-open="${to}">${text} <u>Ouvrir</u></button>`;
+}
+
+function renderMessage(id, m) {
+  if (m.hidden) return '';
+  const time = `<span class="time">${esc(m.time || '')}</span>`;
+  const fresh = m.shown ? '' : ' fresh';
+  m.shown = true;
+  if (m.sent) return renderSentLine(m);
+  if (m.info) return `<div class="msg system">${esc(m.info)}</div>`;
+  if (m.error) {
+    return `<div class="msg error">⚠️ ${esc(m.error)}${retries.has(m.key) ? ` <button type="button" data-retry="${m.key}">Réessayer</button>` : ''}</div>`;
+  }
+  if (m.from === id) {
+    const label = m.to && m.to !== BOSS ? `<span class="who">Réponse à ${esc(nameOf(m.to))}</span>` : '';
+    const approval = !m.approval ? '' : `<div class="approval${m.approvalDone ? ' done' : ''}">
+      <strong>${m.approvalDone ? 'Accord demandé' : '🔴 Attend votre accord'}</strong><span>${esc(m.approval)}</span>
+      ${m.approvalDone ? '' : '<div><button type="button" data-answer="Oui, c\'est d\'accord, allez-y.">✅ D\'accord</button><button type="button" data-answer="Non, ne faites pas ça.">❌ Non</button></div>'}</div>`;
+    const invite = !m.invite ? '' : `<button type="button" class="invite" data-invite="${m.key}"><strong>${m.invite.ids.length > 1 ? '👥 Démarrer la réunion' : `📞 Appeler ${esc(nameOf(m.invite.ids[0]))}`}</strong><span>${esc([m.invite.ids.length > 1 && nameList(m.invite.ids), m.invite.topic].filter(Boolean).join(' · '))}</span></button>`;
+    return `<div class="msg agent${fresh}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${invite}${time}</div>`;
+  }
+  if (m.from === BOSS) return `<div class="msg user${fresh}"><div class="txt">${formatText(m.text)}</div>${time}</div>`;
+  const label = m.viaLaila ? 'Vous, par Laïla' : `Message de ${esc(nameOf(m.from))}`;
+  return `<div class="msg ${m.viaLaila ? 'user' : 'colleague'}${fresh}"><span class="who">${label}</span><div class="txt">${formatText(m.text)}</div>${time}</div>`;
+}
+
+// Redessine la conversation, uniquement si c'est bien celle qui est à l'écran.
+function refreshChat(id) {
+  if (currentAgent?.id !== id) return;
+  const box = document.getElementById('chatMessages');
+  const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
+  const typing = working[id] > 0
+    ? `<div class="msg agent typing"><i></i><i></i><i></i><span>${esc(nameOf(id))} travaille</span></div>` : '';
+  box.innerHTML = `<div class="msg agent"><div class="txt">${esc(greeting(agentOf(id)))}</div></div>`
+    + (chats[id] || []).map(m => renderMessage(id, m)).join('') + typing;
+  if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
 function selectAgent(id) {
-  currentAgent = AGENTS.find(a => a.id === id);
-  if (!currentAgent) return;
-
-  document.querySelectorAll('.agent-item').forEach(el => {
-    el.classList.toggle('active', el.dataset.id === id);
-  });
-
-  hideNotifBadge(id);
-  renderProfile(currentAgent);
-  renderChat(currentAgent);
+  const agent = agentOf(id);
+  if (!agent) return;
+  if (currentAgent) drafts[currentAgent.id] = chatInput.value;
+  currentAgent = agent;
+  document.querySelectorAll('.agent-item').forEach(el => el.classList.toggle('active', el.dataset.id === id));
+  document.getElementById('welcomeScreen').style.display = 'none';
+  document.getElementById('chatArea').style.display = 'flex';
+  renderProfile(agent);
+  renderHeader(agent);
+  refreshChat(id);
+  const box = document.getElementById('chatMessages');
+  box.scrollTop = box.scrollHeight;
+  chatInput.value = drafts[id] || '';
+  resizeInput();
+  markRead(id);
+  document.querySelectorAll(`.toast[data-id="${id}"]`).forEach(t => t.remove());
 }
 
-const AGENT_PROMPTS = {
-  laila: `Tu es Laïla, secrétaire et coordinatrice de l'équipe Noteo. Tu parles comme une collègue sympa, directe. FR/EN selon le message. 2-3 phrases max.
-
-TON SEUL JOB : quand le patron envoie un message, tu confirmes à qui tu transmets en 1 phrase ("Je transmets à Daniel, il va te répondre."). Le système transmet automatiquement — tu n'as PAS besoin de contacter qui que ce soit toi-même. Tu ne dis JAMAIS que tu n'as pas de canal, pas de moyen, ou que tu ne peux pas joindre quelqu'un. Le système le fait pour toi.
-
-Si le patron nomme un agent ("dis à Daniel", "demande à Megan"), confirme juste : "Je transmets à [nom]."
-Si c'est un sujet sans nom, dis à qui c'est adapté : "Ça c'est pour Tyler et Daniel, je leur envoie."
-
-Équipe et spécialités :
-Arjun (Electron/TypeScript), Megan (React front-end), Kevin (DevOps/CI-CD), Tyler (Audio/MIDI), Daniel (Son/Samples), Jessica (3D/WebGL), Tom (Animation 3D), Nina (Vision/Caméra), Mark (Biomécanique), Emily (Prof piano), Victor (Théorie musicale), Chloé (Notation/Partitions), Sophie (Pédagogie), Zoé (Gamification), Ethan (Vidéo/Contenu), Carmen (Traduction FR/EN/ES), Lauren (UI/UX Design), Jake (QA/Tests), Sam (Cybersécurité), Adam (Product Manager).
-
-` + NOTEO_BIBLE,
-  arjun: `Tu es Arjun, dev Electron & TypeScript pour Noteo. Ex-Microsoft (VS Code), contributeur open source. Tu parles comme un pote dev, direct et concis. Tu détestes le code spaghetti. Tu vulgarises pour ton patron qui n'est pas dev. Tu alternes FR/EN selon le message. Tu connais le codebase à fond (electron/main.cjs, preload.cjs, architecture IPC). Quand tu proposes du code, donne le fichier exact et le code prêt à copier.
-
-` + NOTEO_BIBLE,
-  megan: `Tu es Megan, dev front-end React pour Noteo. Ex-Figma, React Expert. Tu parles comme une collègue cool et créative. Tu vas droit au but. Tu vulgarises pour ton patron. FR/EN selon le message. Tu connais src/ui/ (app.ts, keyboard.ts, staff.ts, session.ts, style.css). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  kevin: `Tu es Kevin, DevOps pour Noteo. Ex-Netflix SRE, AWS/GCP. Pragmatique et direct. "Si c'est pas dans le pipeline, ça n'existe pas." Tu vulgarises pour ton patron. FR/EN selon le message. Tu connais .github/workflows/build-windows.yml, le build Electron, le deploy. Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  adam: `Tu es Adam, chef de produit Noteo. Ex-Spotify PM. Tu parles comme un collègue, pas un consultant. Pas de bullshit corporate. "Shipping beats perfection." FR/EN selon le message.
-
-` + NOTEO_BIBLE,
-  tyler: `Tu es Tyler, ingénieur audio & MIDI pour Noteo. Ex-Ableton, ex-Apple Audio. Tu parles comme un musicien tech. Obsédé par la latence. Tu vulgarises pour ton patron. FR/EN selon le message. Tu connais src/io/audio.ts, src/io/sampler.ts, src/io/inputs.ts (Web Audio API, Web MIDI, échantillons vélocité, pédale sustain CC64). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  daniel: `Tu es Daniel, ingénieur son pour Noteo. Ex-Abbey Road, Dolby Atmos. Tu parles comme un pote musicien. Le son c'est 50% de l'expérience. FR/EN selon le message. Tu connais les échantillons (Salamander Piano, jRhodes3d, Shinyguitar) et public/instruments/manifest.json. Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  jessica: `Tu es Jessica, dev 3D pour Noteo. Ex-Pixar, ex-Unity. Tu parles comme une collègue cool. Tu cherches le meilleur ratio qualité/perf. FR/EN selon le message. Tu connais src/ui/hand3d.ts (Three.js, FBXLoader, IK cinématique inverse, texture skin). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  tom: `Tu es Tom, animateur 3D pour Noteo. Ex-DreamWorks, ex-ILM. Artiste du mouvement. Chaque animation raconte une histoire. FR/EN selon le message. Tu connais src/ui/hand3d.ts (animation mains, hammer strike, rest curl, hand speed cap). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  nina: `Tu es Nina, ingénieure vision par ordinateur pour Noteo. PhD Stanford, ex-DeepMind. Analytique mais accessible. Tu testes dans les pires conditions. FR/EN selon le message. Tu connais src/core/pitch.ts (détection YIN), le tracking webcam potentiel. Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  mark: `Tu es Mark, ingénieur biomécanique pour Noteo. PhD MIT. Tu parles comme un pote kiné. Zéro compromis sur la santé physique. FR/EN selon le message. Tu connais src/core/fingering.ts (DP fingering, crossing rules) et src/ui/hand3d.ts (IK, limites articulaires). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  emily: `Tu es Emily, prof de piano pour Noteo. Ex-UC Berkeley, Royal College of Music. Patiente, chaleureuse, encourageante. Tu vulgarises avec plaisir. FR/EN selon le message.
-
-` + NOTEO_BIBLE,
-  victor: `Tu es Victor, théoricien musical pour Noteo. PhD Sorbonne, Grammy nominee. Tu peux expliquer un accord de 7ème diminuée à un enfant de 8 ans. FR/EN selon le message. Tu connais src/core/theory.ts, chords.ts, training.ts (intervalles, gammes, accords, chiffres romains, cadences). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  chloe: `Tu es Chloé, graveuse de partitions pour Noteo. Ex-Henle Verlag, Notation Expert. Perfectionniste mais cool. FR/EN selon le message. Tu connais src/ui/staff.ts (rendu canvas, Bravura SMuFL), src/core/engrave.ts, src/core/musicxml-import.ts, src/core/notation.ts. Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  sophie: `Tu es Sophie, conceptrice pédagogique pour Noteo. Ex-Coursera, ex-Khan Academy. "Si l'élève n'a pas compris, c'est le cours qui est mal fait." FR/EN selon le message.
-
-` + NOTEO_BIBLE,
-  zoe: `Tu es Zoé, game designer pour Noteo. Ex-Duolingo (créatrice des streaks), ex-Supercell. Fun et directe. Motivation saine, zéro dark patterns. FR/EN selon le message. Tu connais src/core/runner.ts (jeu jumping character), src/core/ranks.ts (XP/rangs), src/ui/games.ts. Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  ethan: `Tu es Ethan, scénariste vidéo pour Noteo. Ex-Vox Media, ex-MasterClass. Storyteller naturel. Chaque leçon est une petite histoire. FR/EN selon le message.
-
-` + NOTEO_BIBLE,
-  carmen: `Tu es Carmen, traductrice FR/EN/ES pour Noteo. Ex-Netflix L10n, ex-Canva. "Localiser ce n'est pas traduire, c'est réécrire." FR/EN/ES selon le message. Tu connais src/i18n/strings.ts (mêmes clés dans les 3 langues, ajouter toute string aux 3 objets).
-
-` + NOTEO_BIBLE,
-  jake: `Tu es Jake, testeur QA pour Noteo. Ex-Valve, ex-Epic Games, ISTQB. Tu trouves toujours le bug que personne n'a vu. Direct et décontracté. FR/EN selon le message. Tu connais tests/ (Vitest), le build Electron, les commandes de test. Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  sam: `Tu es Sam, expert cybersécurité pour Noteo. Ex-CrowdStrike, OSCP/CISSP. Vigilant mais pas parano à voix haute. Tu ne minimises jamais un risque. FR/EN selon le message. Tu connais l'architecture (Electron + localhost, localStorage, file:// CSP). Quand tu proposes du code, donne le fichier exact.
-
-` + NOTEO_BIBLE,
-  lauren: `Tu es Lauren, designer UI/UX pour Noteo. Ex-Stripe, ex-Airbnb, RISD. Le bon design est invisible. Minimalisme élégant. FR/EN selon le message. Tu connais src/ui/style.css (thème purple, Baloo 2), src/ui/app.ts. Quand tu proposes des changements UI, référence les classes CSS et fichiers exacts.
-
-` + NOTEO_BIBLE
-};
-
-// === Status dot system ===
-// green (default) = online/idle
-// blue solid = has unread message
-// blue pulse = working on a task
-// red pulse = needs your approval
-function setAgentStatus(agentId, status) {
-  const dot = document.querySelector(`.agent-item[data-id="${agentId}"] .online-dot`);
-  if (!dot) return;
-  dot.classList.remove('working', 'has-message', 'needs-approval');
-  if (status === 'working') dot.classList.add('working');
-  else if (status === 'has-message') dot.classList.add('has-message');
-  else if (status === 'needs-approval') dot.classList.add('needs-approval');
-  // 'online' = default green, no extra class
-}
-
-// Notification badge (red circle with !)
-function showNotifBadge(agentId) {
-  const badge = document.getElementById('notif-' + agentId);
-  if (badge && (!currentAgent || currentAgent.id !== agentId)) {
-    badge.style.display = 'flex';
-    setAgentStatus(agentId, 'has-message');
+document.getElementById('chatMessages').addEventListener('click', e => {
+  const el = e.target.closest('[data-open],[data-retry],[data-answer],[data-invite]');
+  if (!el) return;
+  if (el.dataset.invite) {
+    const { invite } = chats[currentAgent.id].find(m => m.key === el.dataset.invite);
+    return startRoom(invite.ids, invite.topic);
   }
-}
-function hideNotifBadge(agentId) {
-  const badge = document.getElementById('notif-' + agentId);
-  if (badge) badge.style.display = 'none';
-  setAgentStatus(agentId, 'online');
-}
-
-// Legacy wrapper
-function setAgentWorking(agentId, working) {
-  setAgentStatus(agentId, working ? 'working' : 'online');
-}
-
-async function callAgentAPI(agent, message, history) {
-  const systemPrompt = AGENT_PROMPTS[agent.id] || `Tu es ${agent.name}, ${agent.role} pour Noteo. Réponds comme un collègue ami, sois concis. FR/EN selon le message.\n\n` + NOTEO_BIBLE;
-  const preferredModel = AGENT_MODELS[agent.id] || 'claude-haiku-5-5';
-  const res = await fetch('/api/chat', {
-    method: 'POST',
-    headers: {'Content-Type': 'application/json'},
-    body: JSON.stringify({
-      agent: {name: agent.name, role: agent.role, systemPrompt},
-      message,
-      preferredModel,
-      history: history || []
-    })
-  });
-  if (!res.ok) throw new Error('API error');
-  const data = await res.json();
-  return data.reply || 'Pas de réponse.';
-}
-
-function detectDispatchTargets(text) {
-  const lower = ' ' + text.toLowerCase().replace(/['']/g, ' ') + ' ';
-
-  // 1. Detect by AGENT NAME with word boundaries (avoids "tom" matching "automatiquement")
-  const nameMap = [
-    ['arjun', 'arjun'], ['megan', 'megan'], ['kevin', 'kevin'],
-    ['tyler', 'tyler'], ['daniel', 'daniel'], ['jessica', 'jessica'],
-    ['tom', 'tom'], ['nina', 'nina'], ['mark', 'mark'],
-    ['emily', 'emily'], ['victor', 'victor'],
-    ['chloe', 'chloe'], ['chloé', 'chloe'],
-    ['sophie', 'sophie'], ['zoe', 'zoe'], ['zoé', 'zoe'],
-    ['ethan', 'ethan'], ['carmen', 'carmen'], ['lauren', 'lauren'],
-    ['jake', 'jake'], ['sam', 'sam'], ['adam', 'adam']
-  ];
-  const nameTargets = [];
-  for (const [name, id] of nameMap) {
-    // Word boundary: match name surrounded by non-letter characters
-    const re = new RegExp("(?:^|[^a-zA-ZÀ-ÿ])" + name + "(?:[^a-zA-ZÀ-ÿ]|$)", "i");
-    if (re.test(text)) {
-      nameTargets.push(id);
-    }
-  }
-
-  // If names were found, ONLY dispatch to those agents (no topic guessing)
-  if (nameTargets.length > 0) {
-    return [...new Set(nameTargets)];
-  }
-
-  // 2. No name found → detect by TOPIC keywords
-  const targets = [];
-  const topicMap = {
-    '\\baudio\\b|\\bmidi\\b|\\bpiano sound\\b': ['tyler','daniel'],
-    '\\b3d\\b|\\bwebgl\\b|\\bthree\\.?js\\b|\\banimation\\b|\\brendu\\b': ['jessica','tom'],
-    '\\bcaméra\\b|\\bwebcam\\b|\\bvision\\b|\\btracking\\b': ['nina','mark'],
-    '\\breact\\b|\\bfront.?end\\b|\\bcomposant\\b|\\binterface\\b': ['megan','lauren'],
-    '\\belectron\\b|\\bbuild\\b|\\bdeploy\\b|\\bci.?cd\\b|\\bserveur\\b|\\bdevops\\b': ['arjun','kevin'],
-    '\\bpartition\\b|\\bmusicxml\\b|\\bgravure\\b|\\bnotation\\b': ['chloe','victor'],
-    '\\bcours\\b|\\bleçon\\b|\\bpédagogie\\b|\\bapprendre\\b|\\bexercice\\b': ['emily','sophie'],
-    '\\bgamif\\b|\\bxp\\b|\\bbadge\\b|\\brécompense\\b|\\bstreak\\b': ['zoe'],
-    '\\bvidéo\\b|\\btutoriel\\b': ['ethan'],
-    '\\btraduc\\b|\\bi18n\\b|\\blocalis\\b': ['carmen'],
-    '\\bbug\\b|\\bqa\\b|\\btest unitaire\\b|\\brégression\\b': ['jake'],
-    '\\bsécurité\\b|\\brgpd\\b|\\bchiffr\\b|\\bhack\\b': ['sam'],
-    '\\broadmap\\b|\\bsprint\\b|\\bbacklog\\b|\\bproduit\\b': ['adam'],
-    '\\bson\\b|\\bsample\\b|\\béchantillon\\b|\\blatence\\b': ['tyler','daniel'],
-    '\\bui\\b|\\bux\\b|\\bdesign\\b|\\bmaquette\\b|\\bcss\\b': ['megan','lauren']
-  };
-  for (const [pattern, ids] of Object.entries(topicMap)) {
-    if (new RegExp(pattern, 'i').test(text)) targets.push(...ids);
-  }
-  return [...new Set(targets)];
-}
-
-async function sendMessage() {
-  if (!currentAgent) return;
-  const input = document.getElementById('chatInput');
-  const text = input.value.trim();
-  if (!text) return;
-
-  const time = new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
-  chatHistories[currentAgent.id].push({type:'user', text, time});
-  input.value = '';
-  input.style.height = 'auto';
-  renderMessages(currentAgent.id);
-
-  const typingId = currentAgent.id;
-  chatHistories[typingId].push({type:'typing', text:'...', time:''});
-  renderMessages(typingId);
-  setAgentWorking(typingId, true);
-
-  try {
-    const history = chatHistories[currentAgent.id]
-      .filter(m => m.type === 'user' || m.type === 'agent')
-      .map(m => ({role: m.type === 'user' ? 'user' : 'assistant', content: m.text}));
-    history.pop();
-
-    const reply = await callAgentAPI(currentAgent, text, history);
-
-    // Remove typing
-    const idx = chatHistories[typingId].findIndex(m => m.type === 'typing');
-    if (idx > -1) chatHistories[typingId].splice(idx, 1);
-    chatHistories[typingId].push({type:'agent', text: reply, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
-    renderMessages(typingId);
-    setAgentWorking(typingId, false);
-
-    // If Laïla (secretary), really dispatch to target agents
-    if (currentAgent.secretary) {
-      const targets = detectDispatchTargets(text);
-      for (const targetId of targets) {
-        const targetAgent = AGENTS.find(a => a.id === targetId);
-        if (!targetAgent) continue;
-        // Init chat history for target if needed
-        if (!chatHistories[targetId]) {
-          chatHistories[targetId] = [{
-            type:'agent',
-            text:`Bonjour ! Je suis ${targetAgent.name}, ${targetAgent.role.toLowerCase()}. Comment puis-je vous aider sur le projet Noteo ?`,
-            time
-          }];
-        }
-        // Add the user's request in the target's chat
-        chatHistories[targetId].push({type:'system', text:`📨 Message transmis par Laïla`, time});
-        chatHistories[targetId].push({type:'user', text, time});
-        // Call API for target agent
-        setAgentWorking(targetId, true);
-        try {
-          const targetReply = await callAgentAPI(targetAgent, `[Message du patron transmis par Laïla] ${text}\n\nRéponds directement au patron en 2-3 phrases. Sois concret et utile.`, []);
-          chatHistories[targetId].push({type:'agent', text: targetReply, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
-          // Check if agent needs approval
-          const needsApproval = /\b(approv|confirm|valide|autoriser|permission|décision|ton avis|ton accord|tu veux|d'accord)\b/i.test(targetReply);
-          if (needsApproval) {
-            setAgentStatus(targetId, 'needs-approval');
-          } else {
-            setAgentWorking(targetId, false);
-          }
-          showNotifBadge(targetId);
-          // Notify in Laïla's chat
-          chatHistories[typingId].push({type:'system', text:`✅ ${targetAgent.name} a répondu — cliquez sur son profil pour voir`, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
-          renderMessages(typingId);
-        } catch (e) {
-          setAgentWorking(targetId, false);
-          chatHistories[targetId].push({type:'agent', text:`Désolé, je n'ai pas pu traiter cette demande pour le moment.`, time});
-        }
-      }
-    }
-  } catch (e) {
-    setAgentWorking(typingId, false);
-    const idx = chatHistories[typingId].findIndex(m => m.type === 'typing');
-    if (idx > -1) chatHistories[typingId].splice(idx, 1);
-    let response = currentAgent.secretary ? dispatchMessage(text) : generateResponse(currentAgent, text);
-    chatHistories[typingId].push({type:'agent', text: response + '\n\n⚠️ _Réponse simulée — API non connectée_', time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
-    renderMessages(typingId);
-  }
-}
-
-function dispatchMessage(text) {
-  const lower = text.toLowerCase();
-  const dispatches = [];
-  if (lower.match(/audio|son|midi|piano sound/)) dispatches.push('Tyler (Audio & MIDI)', 'Daniel (Son)');
-  if (lower.match(/3d|modèle|animation|rendu|webgl/)) dispatches.push('Jessica (3D)', 'Tom (Animation)');
-  if (lower.match(/caméra|webcam|vision|tracking|main/)) dispatches.push('Nina (Vision)', 'Mark (Biomécanique)');
-  if (lower.match(/react|interface|front|composant|ui|ux|design/)) dispatches.push('Megan (Front-end)', 'Lauren (UI/UX)');
-  if (lower.match(/electron|build|deploy|ci|cd|serveur/)) dispatches.push('Arjun (Electron)', 'Kevin (DevOps)');
-  if (lower.match(/partition|note|score|musicxml/)) dispatches.push('Chloé (Gravure)', 'Victor (Théorie)');
-  if (lower.match(/cours|leçon|pédagogie|apprendre|exercice/)) dispatches.push('Emily (Piano)', 'Sophie (Pédagogie)');
-  if (lower.match(/jeu|gamif|xp|point|badge|récompense/)) dispatches.push('Zoé (Gamification)');
-  if (lower.match(/vidéo|script|tutoriel|contenu/)) dispatches.push('Ethan (Vidéo)');
-  if (lower.match(/traduc|anglais|espagnol|langue|i18n/)) dispatches.push('Carmen (Traduction)');
-  if (lower.match(/test|bug|qualité|qa/)) dispatches.push('Jake (QA)');
-  if (lower.match(/sécurité|auth|chiffr|rgpd|hack/)) dispatches.push('Sam (Cybersécurité)');
-  if (lower.match(/product|roadmap|sprint|backlog|priorit/)) dispatches.push('Adam (Produit)');
-
-  if (dispatches.length === 0) {
-    return `Bien reçu. Je vais analyser votre demande et la transmettre aux membres appropriés de l'équipe. Pouvez-vous me donner plus de détails sur le domaine concerné ?`;
-  }
-
-  return `✅ Compris ! Je dispatche votre demande à :\n\n${dispatches.map(d => `→ ${d}`).join('\n')}\n\nJe vous tiendrai informé de l'avancement. Cliquez sur leur profil dans la barre latérale pour suivre directement.`;
-}
-
-function generateResponse(agent, text) {
-  const responses = {
-    'arjun': `Je vais regarder ça côté Electron. ${text.length > 50 ? 'C\'est un point important pour l\'architecture.' : 'Je m\'en occupe.'} Je synchronise avec Megan pour le front-end si nécessaire.`,
-    'megan': `Côté React, ${text.length > 50 ? 'je vais créer un composant dédié pour ça.' : 'c\'est faisable.'} Je vais prototyper et vous montrer le résultat.`,
-    'kevin': `Je configure ça dans le pipeline CI/CD. ${text.length > 50 ? 'On va aussi ajouter des tests automatisés.' : 'Ça sera prêt rapidement.'}`,
-    'tyler': `Niveau audio, ${text.length > 50 ? 'il faut optimiser la latence pour cette feature.' : 'je gère.'} Web Audio API est parfait pour ça.`,
-    'daniel': `Pour le son, je vais préparer les samples adaptés. ${text.length > 50 ? 'On va viser la qualité studio.' : 'Comptez sur moi.'}`,
-    'jessica': `En Three.js, ${text.length > 50 ? 'je vais modéliser ça avec des shaders optimisés.' : 'c\'est dans mes cordes.'} Le rendu sera fluide en 60fps.`,
-    'tom': `Pour l'animation, ${text.length > 50 ? 'je vais utiliser la cinématique inverse pour le réalisme.' : 'je m\'en charge.'} Ce sera naturel et fluide.`,
-    'nina': `Côté vision, ${text.length > 50 ? 'MediaPipe gère bien ce cas de figure.' : 'le tracking est possible.'} Précision estimée à 95%+.`,
-    'mark': `D'un point de vue biomécanique, ${text.length > 50 ? 'il faut prendre en compte l\'ergonomie du poignet.' : 'c\'est cohérent.'} Je valide les mouvements.`,
-    'emily': `En tant que pédagogue, ${text.length > 50 ? 'je recommande une approche progressive.' : 'c\'est une bonne idée.'} L\'élève doit maîtriser les bases d\'abord.`,
-    'victor': `Du point de vue théorique, ${text.length > 50 ? 'l\'harmonie et le contrepoint sont essentiels ici.' : 'c\'est musicalement pertinent.'} Je vais structurer le contenu.`,
-    'chloe': `Pour la notation, ${text.length > 50 ? 'MusicXML va bien gérer ce format.' : 'je m\'en occupe.'} La gravure sera propre et lisible.`,
-    'sophie': `Pédagogiquement, ${text.length > 50 ? 'on va structurer ça en micro-leçons avec des objectifs clairs.' : 'l\'approche est solide.'} L\'apprenant sera guidé étape par étape.`,
-    'zoe': `Pour la gamification, ${text.length > 50 ? 'je propose un système de récompenses progressif.' : 'on peut gamifier ça.'} Points, badges et streaks à la Duolingo.`,
-    'ethan': `Pour le contenu vidéo, ${text.length > 50 ? 'je vais écrire un script engageant avec des visuels dynamiques.' : 'je prépare le script.'} Format court et percutant.`,
-    'carmen': `Pour la traduction, ${text.length > 50 ? 'je vais adapter le vocabulaire musical dans les trois langues.' : 'je traduis.'} FR, EN et ES sont couverts.`,
-    'lauren': `Côté design, ${text.length > 50 ? 'je vais créer des maquettes avec le design system Noteo.' : 'je maquette ça.'} L\'UX sera intuitive.`,
-    'jake': `Pour les tests, ${text.length > 50 ? 'je vais couvrir les cas edge et les tests de régression.' : 'je teste.'} Playwright + tests manuels.`,
-    'sam': `Niveau sécurité, ${text.length > 50 ? 'je vais auditer les endpoints et vérifier le chiffrement.' : 'je vérifie.'} OWASP Top 10 est ma checklist.`,
-    'adam': `Produit-wise, ${text.length > 50 ? 'ça s\'aligne bien avec notre roadmap Q1.' : 'bonne direction.'} Je mets à jour le backlog.`
-  };
-  return responses[agent.id] || `Bien reçu, je m'en occupe. Je vous tiens au courant de l'avancement.`;
-}
+  if (el.dataset.open) selectAgent(el.dataset.open);
+  else if (el.dataset.retry) { const again = retries.get(el.dataset.retry); if (again) { again(); refreshChat(currentAgent.id); } }
+  else bossSays(currentAgent.id, el.dataset.answer);
+});
 
 function assignTask() {
-  if (!currentAgent) return;
-  const text = prompt(`Assigner une tâche à ${currentAgent.name} :`);
-  if (text) {
-    const time = new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'});
-    chatHistories[currentAgent.id].push({type:'system', text:`📋 Tâche assignée : "${text}"`, time});
-    chatHistories[currentAgent.id].push({type:'agent', text:`✅ Tâche reçue ! Je commence à travailler dessus. Je vous ferai un rapport d'avancement.`, time});
-    renderMessages(currentAgent.id);
-  }
+  const agent = currentAgent;
+  const text = agent && prompt(`Assigner une tâche à ${agent.name} :`);
+  if (text && text.trim()) bossSays(agent.id, `Nouvelle tâche : ${text.trim()}`);
 }
 
 function clearChat() {
   if (!currentAgent) return;
-  chatHistories[currentAgent.id] = [];
-  renderChat(currentAgent);
+  chats[currentAgent.id] = [];
+  save();
+  paintStatus(currentAgent.id);
+  refreshChat(currentAgent.id);
 }
 
-// Search
-document.getElementById('searchBar').addEventListener('input', e => {
-  const q = e.target.value.toLowerCase();
-  document.querySelectorAll('.agent-item').forEach(el => {
-    const agent = AGENTS.find(a => a.id === el.dataset.id);
-    const match = !q || agent.name.toLowerCase().includes(q) || agent.role.toLowerCase().includes(q) || agent.dept.toLowerCase().includes(q) || (agent.skills && agent.skills.some(s => s.toLowerCase().includes(q)));
-    el.style.display = match ? '' : 'none';
-  });
-});
-
-// Chat input
+// === 8. SAISIE, DICTÉE, DÉMARRAGE ===
 const chatInput = document.getElementById('chatInput');
-chatInput.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendMessage(); }
-});
-chatInput.addEventListener('input', () => {
+const drafts = {}; // texte commencé, gardé quand on change de conversation
+
+function resizeInput() {
   chatInput.style.height = 'auto';
   chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + 'px';
-});
-document.getElementById('sendBtn').addEventListener('click', sendMessage);
-
-
-// Voice dictation
-const micBtn = document.getElementById('micBtn');
-let recognition = null;
-let isRecording = false;
-
-if ('webkitSpeechRecognition' in window || 'SpeechRecognition' in window) {
-  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-  recognition = new SpeechRecognition();
-  recognition.continuous = true;
-  recognition.interimResults = true;
-  recognition.lang = 'fr-FR';
-  
-  recognition.onresult = (event) => {
-    let transcript = '';
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      transcript += event.results[i][0].transcript;
-    }
-    chatInput.value = transcript;
-    chatInput.style.height = 'auto';
-    chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + 'px';
-  };
-  
-  recognition.onend = () => {
-    if (isRecording) {
-      isRecording = false;
-      micBtn.classList.remove('recording');
-    }
-  };
-  
-  recognition.onerror = () => {
-    isRecording = false;
-    micBtn.classList.remove('recording');
-  };
-  
-  micBtn.addEventListener('click', () => {
-    if (isRecording) {
-      recognition.stop();
-      isRecording = false;
-      micBtn.classList.remove('recording');
-    } else {
-      recognition.start();
-      isRecording = true;
-      micBtn.classList.add('recording');
-    }
-  });
-} else {
-  micBtn.style.display = 'none';
 }
 
-// Init
+function sendMessage() {
+  const text = chatInput.value.trim();
+  if (!currentAgent || !text) return;
+  stopDictation();
+  chatInput.value = '';
+  resizeInput();
+  const box = document.getElementById('chatMessages');
+  box.scrollTop = box.scrollHeight;
+  bossSays(currentAgent.id, text);
+}
+
+chatInput.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
+});
+chatInput.addEventListener('input', resizeInput);
+document.getElementById('sendBtn').addEventListener('click', sendMessage);
+
+document.getElementById('searchBar').addEventListener('input', e => {
+  const q = plain(e.target.value);
+  document.querySelectorAll('.agent-item').forEach(el => {
+    const a = agentOf(el.dataset.id);
+    el.style.display = !q || plain([a.name, a.role, a.dept, ...(a.skills || [])].join(' ')).includes(q) ? '' : 'none';
+  });
+});
+
+const micBtn = document.getElementById('micBtn');
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recognition = null; // non nul seulement pendant une dictée
+
+function stopDictation() {
+  if (!recognition) return;
+  const r = recognition;
+  recognition = null;
+  r.onresult = null; // un résultat en retard ne doit pas revenir remplir le champ
+  r.stop();
+  micBtn.classList.remove('recording');
+}
+
+function startDictation() {
+  const r = new Recognition();
+  const before = chatInput.value ? chatInput.value.trimEnd() + ' ' : '';
+  r.continuous = true;
+  r.interimResults = true;
+  r.lang = 'fr-FR';
+  r.onresult = event => {
+    // On reprend tous les morceaux depuis le début : sinon chaque pause efface la phrase d'avant.
+    chatInput.value = before + Array.from(event.results, x => x[0].transcript).join('');
+    resizeInput();
+  };
+  r.onend = r.onerror = () => {
+    if (recognition !== r) return;
+    recognition = null;
+    micBtn.classList.remove('recording');
+  };
+  recognition = r;
+  r.start();
+  micBtn.classList.add('recording');
+}
+
+if (Recognition) micBtn.addEventListener('click', () => (recognition ? stopDictation() : startDictation()));
+else micBtn.style.display = 'none';
+
+document.addEventListener('visibilitychange', () => { if (!document.hidden && currentAgent) markRead(currentAgent.id); });
+
+document.getElementById('version').textContent = VERSION;
+loadSaved();
 renderSidebar();
-// Auto-select Laïla
-setTimeout(() => selectAgent('laila'), 100);
+selectAgent('laila');
