@@ -98,6 +98,22 @@ QUAND TU PROPOSES DU CODE, utilise ce format:
 // code ici
 \`\`\`
 Le patron copiera le code dans le bon fichier via GitHub.
+
+=== ÉQUIPE NOTEO — QUI FAIT QUOI ===
+Tu fais partie d'une équipe de 21 agents. Laïla (secrétaire) coordonne et transmet les messages entre vous et le patron.
+
+DÉPARTEMENTS:
+• Core Dev: Arjun (Electron/TS), Megan (React), Kevin (DevOps)
+• Audio & Son: Tyler (Audio/MIDI), Daniel (Samples/Son)
+• 3D & Vision: Jessica (WebGL/3D), Tom (Animation), Nina (Vision), Mark (Biomécanique)
+• Musique: Emily (Prof piano), Victor (Théorie), Chloé (Notation/Partitions)
+• Pédagogie & Contenu: Sophie (Design pédagogique), Zoé (Gamification), Ethan (Vidéo), Carmen (Traduction)
+• Design: Lauren (UI/UX)
+• Qualité & Sécu: Jake (QA/Tests), Sam (Cybersécurité)
+• Produit: Adam (Product Manager)
+
+COMMENT COLLABORER: Si ta réponse concerne le domaine d'un collègue, mentionne-le par son prénom. Ex: "Pour l'UI, Lauren pourrait..." ou "Tyler, côté audio, devrait vérifier la latence." Le patron verra ta suggestion et pourra transmettre.
+
 === FIN DE LA BIBLE ===
 `;
 
@@ -320,25 +336,38 @@ Arjun (Electron/TypeScript), Megan (React front-end), Kevin (DevOps/CI-CD), Tyle
 ` + NOTEO_BIBLE
 };
 
-// === Notification badge: red dot when agent has a new message ===
+// === Status dot system ===
+// green (default) = online/idle
+// blue solid = has unread message
+// blue pulse = working on a task
+// red pulse = needs your approval
+function setAgentStatus(agentId, status) {
+  const dot = document.querySelector(`.agent-item[data-id="${agentId}"] .online-dot`);
+  if (!dot) return;
+  dot.classList.remove('working', 'has-message', 'needs-approval');
+  if (status === 'working') dot.classList.add('working');
+  else if (status === 'has-message') dot.classList.add('has-message');
+  else if (status === 'needs-approval') dot.classList.add('needs-approval');
+  // 'online' = default green, no extra class
+}
+
+// Notification badge (red circle with !)
 function showNotifBadge(agentId) {
   const badge = document.getElementById('notif-' + agentId);
   if (badge && (!currentAgent || currentAgent.id !== agentId)) {
     badge.style.display = 'flex';
+    setAgentStatus(agentId, 'has-message');
   }
 }
 function hideNotifBadge(agentId) {
   const badge = document.getElementById('notif-' + agentId);
   if (badge) badge.style.display = 'none';
+  setAgentStatus(agentId, 'online');
 }
 
-// === Status dot: green = online, blue pulsing = working ===
+// Legacy wrapper
 function setAgentWorking(agentId, working) {
-  const dot = document.querySelector(`.agent-item[data-id="${agentId}"] .online-dot`);
-  if (dot) {
-    if (working) dot.classList.add('working');
-    else dot.classList.remove('working');
-  }
+  setAgentStatus(agentId, working ? 'working' : 'online');
 }
 
 async function callAgentAPI(agent, message, history) {
@@ -360,46 +389,55 @@ async function callAgentAPI(agent, message, history) {
 }
 
 function detectDispatchTargets(text) {
-  const lower = text.toLowerCase();
-  const targets = [];
+  const lower = ' ' + text.toLowerCase().replace(/['']/g, ' ') + ' ';
 
-  // 1. Detect by AGENT NAME (so "dis à Daniel" works)
-  const nameMap = {
-    'arjun': 'arjun', 'megan': 'megan', 'kevin': 'kevin',
-    'tyler': 'tyler', 'daniel': 'daniel', 'jessica': 'jessica',
-    'tom': 'tom', 'nina': 'nina', 'mark': 'mark',
-    'emily': 'emily', 'victor': 'victor', 'chloe': 'chloe', 'chloé': 'chloe',
-    'sophie': 'sophie', 'zoe': 'zoe', 'zoé': 'zoe',
-    'ethan': 'ethan', 'carmen': 'carmen', 'lauren': 'lauren',
-    'jake': 'jake', 'sam': 'sam', 'adam': 'adam',
-    'laila': 'laila', 'laïla': 'laila'
-  };
-  for (const [name, id] of Object.entries(nameMap)) {
-    if (lower.includes(name)) targets.push(id);
+  // 1. Detect by AGENT NAME with word boundaries (avoids "tom" matching "automatiquement")
+  const nameMap = [
+    ['arjun', 'arjun'], ['megan', 'megan'], ['kevin', 'kevin'],
+    ['tyler', 'tyler'], ['daniel', 'daniel'], ['jessica', 'jessica'],
+    ['tom', 'tom'], ['nina', 'nina'], ['mark', 'mark'],
+    ['emily', 'emily'], ['victor', 'victor'],
+    ['chloe', 'chloe'], ['chloé', 'chloe'],
+    ['sophie', 'sophie'], ['zoe', 'zoe'], ['zoé', 'zoe'],
+    ['ethan', 'ethan'], ['carmen', 'carmen'], ['lauren', 'lauren'],
+    ['jake', 'jake'], ['sam', 'sam'], ['adam', 'adam']
+  ];
+  const nameTargets = [];
+  for (const [name, id] of nameMap) {
+    // Word boundary: space/punctuation before and after the name
+    if (new RegExp('(?:^|[\\s,;:.!?()«»"\\'/-])' + name + '(?:[\\s,;:.!?()«»"\\'/-]|$)', 'i').test(text)) {
+      nameTargets.push(id);
+    }
   }
 
-  // 2. Detect by TOPIC keywords (existing logic)
+  // If names were found, ONLY dispatch to those agents (no topic guessing)
+  if (nameTargets.length > 0) {
+    return [...new Set(nameTargets)];
+  }
+
+  // 2. No name found → detect by TOPIC keywords
+  const targets = [];
   const topicMap = {
-    'audio|son |midi|piano sound': ['tyler','daniel'],
-    '3d|modèle|animation|rendu|webgl': ['jessica','tom'],
-    'caméra|webcam|vision|tracking': ['nina','mark'],
-    'react|interface|front|composant|ui |ux |design': ['megan','lauren'],
-    'electron|build|deploy|ci |cd |serveur': ['arjun','kevin'],
-    'partition|score|musicxml': ['chloe','victor'],
-    'cours|leçon|pédagogie|apprendre|exercice': ['emily','sophie'],
-    'jeu|gamif|xp|badge|récompense': ['zoe'],
-    'vidéo|tutoriel|contenu': ['ethan'],
-    'traduc|anglais|espagnol|langue|i18n': ['carmen'],
-    'test|bug|qualité|qa': ['jake'],
-    'sécurité|auth|chiffr|rgpd|hack': ['sam'],
-    'product|roadmap|sprint|backlog|priorit': ['adam']
+    '\\baudio\\b|\\bmidi\\b|\\bpiano sound\\b': ['tyler','daniel'],
+    '\\b3d\\b|\\bwebgl\\b|\\bthree\\.?js\\b|\\banimation\\b|\\brendu\\b': ['jessica','tom'],
+    '\\bcaméra\\b|\\bwebcam\\b|\\bvision\\b|\\btracking\\b': ['nina','mark'],
+    '\\breact\\b|\\bfront.?end\\b|\\bcomposant\\b|\\binterface\\b': ['megan','lauren'],
+    '\\belectron\\b|\\bbuild\\b|\\bdeploy\\b|\\bci.?cd\\b|\\bserveur\\b|\\bdevops\\b': ['arjun','kevin'],
+    '\\bpartition\\b|\\bmusicxml\\b|\\bgravure\\b|\\bnotation\\b': ['chloe','victor'],
+    '\\bcours\\b|\\bleçon\\b|\\bpédagogie\\b|\\bapprendre\\b|\\bexercice\\b': ['emily','sophie'],
+    '\\bgamif\\b|\\bxp\\b|\\bbadge\\b|\\brécompense\\b|\\bstreak\\b': ['zoe'],
+    '\\bvidéo\\b|\\btutoriel\\b': ['ethan'],
+    '\\btraduc\\b|\\bi18n\\b|\\blocalis\\b': ['carmen'],
+    '\\bbug\\b|\\bqa\\b|\\btest unitaire\\b|\\brégression\\b': ['jake'],
+    '\\bsécurité\\b|\\brgpd\\b|\\bchiffr\\b|\\bhack\\b': ['sam'],
+    '\\broadmap\\b|\\bsprint\\b|\\bbacklog\\b|\\bproduit\\b': ['adam'],
+    '\\bson\\b|\\bsample\\b|\\béchantillon\\b|\\blatence\\b': ['tyler','daniel'],
+    '\\bui\\b|\\bux\\b|\\bdesign\\b|\\bmaquette\\b|\\bcss\\b': ['megan','lauren']
   };
   for (const [pattern, ids] of Object.entries(topicMap)) {
-    if (lower.match(new RegExp(pattern))) targets.push(...ids);
+    if (new RegExp(pattern, 'i').test(text)) targets.push(...ids);
   }
-
-  // Remove laila from targets (don't dispatch to herself)
-  return [...new Set(targets)].filter(id => id !== 'laila');
+  return [...new Set(targets)];
 }
 
 async function sendMessage() {
@@ -456,7 +494,13 @@ async function sendMessage() {
         try {
           const targetReply = await callAgentAPI(targetAgent, `[Message du patron transmis par Laïla] ${text}\n\nRéponds directement au patron en 2-3 phrases. Sois concret et utile.`, []);
           chatHistories[targetId].push({type:'agent', text: targetReply, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
-          setAgentWorking(targetId, false);
+          // Check if agent needs approval
+          const needsApproval = /\b(approv|confirm|valide|autoriser|permission|décision|ton avis|ton accord|tu veux|d'accord)\b/i.test(targetReply);
+          if (needsApproval) {
+            setAgentStatus(targetId, 'needs-approval');
+          } else {
+            setAgentWorking(targetId, false);
+          }
           showNotifBadge(targetId);
           // Notify in Laïla's chat
           chatHistories[typingId].push({type:'system', text:`✅ ${targetAgent.name} a répondu — cliquez sur son profil pour voir`, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
