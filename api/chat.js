@@ -10,7 +10,7 @@ export default async function handler(req, res) {
 
   const baseUrl = process.env.API_BASE_URL || 'https://api.anthropic.com';
 
-  const { agent, message, history } = req.body;
+  const { agent, message, history, preferredModel } = req.body;
   if (!agent || !message) return res.status(400).json({ error: 'Missing agent or message' });
 
   const systemPrompt = agent.systemPrompt || `Tu es ${agent.name}, ${agent.role} pour Noteo. Réponds de façon naturelle, comme un collègue ami. Sois concis et simple.`;
@@ -23,16 +23,18 @@ export default async function handler(req, res) {
   }
   messages.push({ role: 'user', content: message });
 
-  // Try models in order - OneProvider may use different naming
-  const modelsToTry = process.env.CLAUDE_MODEL
-    ? [process.env.CLAUDE_MODEL]
-    : [
-        'claude-haiku-5-5',
-        'claude-sonnet-5-5',
-        'claude-haiku-4-5',
-        'claude-sonnet-5',
-        'claude-opus-5-5'
-      ];
+  // Model selection: use preferredModel from frontend (per-agent tier), env override, or fallback list
+  let modelsToTry;
+  if (process.env.CLAUDE_MODEL) {
+    modelsToTry = [process.env.CLAUDE_MODEL];
+  } else if (preferredModel) {
+    // Agent-specific model with fallbacks
+    modelsToTry = preferredModel === 'claude-sonnet-5-5'
+      ? ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5']
+      : ['claude-haiku-5-5', 'claude-haiku-4-5', 'claude-sonnet-5-5'];
+  } else {
+    modelsToTry = ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-haiku-4-5', 'claude-sonnet-5', 'claude-opus-5-5'];
+  }
 
   let lastError = '';
   for (const model of modelsToTry) {
@@ -46,7 +48,7 @@ export default async function handler(req, res) {
         },
         body: JSON.stringify({
           model,
-          max_tokens: 1024,
+          max_tokens: 2048,
           system: systemPrompt,
           messages
         })
@@ -59,12 +61,10 @@ export default async function handler(req, res) {
       }
 
       const errText = await response.text();
-      // If model doesn't exist, try next one
       if (errText.includes('does not exist') || errText.includes('not found') || errText.includes('not available')) {
         lastError = `${model}: ${errText}`;
         continue;
       }
-      // Other error (auth, rate limit, etc) - return it
       return res.status(response.status).json({ error: errText });
     } catch (e) {
       lastError = `${model}: ${e.message}`;
