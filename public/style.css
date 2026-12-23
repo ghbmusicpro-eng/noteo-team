@@ -42,8 +42,10 @@ body{font-family:'Segoe UI',system-ui,-apple-system,sans-serif;background:var(--
 .agent-info-sm{flex:1;min-width:0}
 .agent-name-sm{font-size:13px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .agent-role-sm{font-size:11px;color:var(--text3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.online-dot{width:8px;height:8px;background:var(--green);border-radius:50%;border:2px solid var(--bg2);position:absolute;bottom:8px;left:40px}
+.online-dot{width:8px;height:8px;background:var(--green);border-radius:50%;border:2px solid var(--bg2);position:absolute;bottom:8px;left:40px;transition:background .3s}
 .agent-item.active .online-dot{border-color:var(--accent)}
+.online-dot.working{background:#3b82f6;box-shadow:0 0 6px #3b82f6;animation:pulse-blue 1.5s infinite}
+@keyframes pulse-blue{0%,100%{box-shadow:0 0 4px #3b82f6}50%{box-shadow:0 0 10px #3b82f6,0 0 20px rgba(59,130,246,.3)}}
 
 /* Main Content */
 .main{flex:1;display:flex;overflow:hidden}

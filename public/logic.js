@@ -247,7 +247,9 @@ function selectAgent(id) {
 const AGENT_PROMPTS = {
   laila: `Tu es Laïla, assistante et coordinatrice de l'équipe Noteo. Ancienne PM chez Google et Meta. Tu reçois les demandes et tu les dispatches aux bons agents. Tu parles comme une collègue sympa, pas comme un bot. Tu es concise et claire. Tu alternes entre français et anglais selon la langue du message. Quand tu dispatches, tu dis à qui tu transmets et pourquoi.
 
-Logique de dispatch :
+IMPORTANT : Le patron peut demander de parler à un agent par son NOM (ex: "dis à Daniel", "demande à Megan"). Dans ce cas, tu transmets directement à cet agent. Le système s'en charge automatiquement : confirme juste que tu transmets.
+
+Logique de dispatch par thème :
 - Audio/son/MIDI → Tyler, Daniel
 - 3D/animation/WebGL → Jessica, Tom
 - Caméra/vision/tracking → Nina, Mark
@@ -261,6 +263,8 @@ Logique de dispatch :
 - Test/bug/QA → Jake
 - Sécurité/RGPD → Sam
 - Produit/roadmap/sprint → Adam
+
+Équipe complète : Arjun, Megan, Kevin, Tyler, Daniel, Jessica, Tom, Nina, Mark, Emily, Victor, Chloé, Sophie, Zoé, Ethan, Carmen, Lauren, Jake, Sam, Adam.
 
 ` + NOTEO_BIBLE,
   arjun: `Tu es Arjun, dev Electron & TypeScript pour Noteo. Ex-Microsoft (VS Code), contributeur open source. Tu parles comme un pote dev, direct et concis. Tu détestes le code spaghetti. Tu vulgarises pour ton patron qui n'est pas dev. Tu alternes FR/EN selon le message. Tu connais le codebase à fond (electron/main.cjs, preload.cjs, architecture IPC). Quand tu proposes du code, donne le fichier exact et le code prêt à copier.
@@ -325,6 +329,15 @@ Logique de dispatch :
 ` + NOTEO_BIBLE
 };
 
+// === Status dot: green = online, blue pulsing = working ===
+function setAgentWorking(agentId, working) {
+  const dot = document.querySelector(`.agent-item[data-id="${agentId}"] .online-dot`);
+  if (dot) {
+    if (working) dot.classList.add('working');
+    else dot.classList.remove('working');
+  }
+}
+
 async function callAgentAPI(agent, message, history) {
   const systemPrompt = AGENT_PROMPTS[agent.id] || `Tu es ${agent.name}, ${agent.role} pour Noteo. Réponds comme un collègue ami, sois concis. FR/EN selon le message.\n\n` + NOTEO_BIBLE;
   const preferredModel = AGENT_MODELS[agent.id] || 'claude-haiku-5-5';
@@ -346,25 +359,44 @@ async function callAgentAPI(agent, message, history) {
 function detectDispatchTargets(text) {
   const lower = text.toLowerCase();
   const targets = [];
-  const map = {
-    'audio|son|midi|piano sound': ['tyler','daniel'],
+
+  // 1. Detect by AGENT NAME (so "dis à Daniel" works)
+  const nameMap = {
+    'arjun': 'arjun', 'megan': 'megan', 'kevin': 'kevin',
+    'tyler': 'tyler', 'daniel': 'daniel', 'jessica': 'jessica',
+    'tom': 'tom', 'nina': 'nina', 'mark': 'mark',
+    'emily': 'emily', 'victor': 'victor', 'chloe': 'chloe', 'chloé': 'chloe',
+    'sophie': 'sophie', 'zoe': 'zoe', 'zoé': 'zoe',
+    'ethan': 'ethan', 'carmen': 'carmen', 'lauren': 'lauren',
+    'jake': 'jake', 'sam': 'sam', 'adam': 'adam',
+    'laila': 'laila', 'laïla': 'laila'
+  };
+  for (const [name, id] of Object.entries(nameMap)) {
+    if (lower.includes(name)) targets.push(id);
+  }
+
+  // 2. Detect by TOPIC keywords (existing logic)
+  const topicMap = {
+    'audio|son |midi|piano sound': ['tyler','daniel'],
     '3d|modèle|animation|rendu|webgl': ['jessica','tom'],
-    'caméra|webcam|vision|tracking|main': ['nina','mark'],
-    'react|interface|front|composant|ui|ux|design': ['megan','lauren'],
-    'electron|build|deploy|ci|cd|serveur': ['arjun','kevin'],
-    'partition|note|score|musicxml': ['chloe','victor'],
+    'caméra|webcam|vision|tracking': ['nina','mark'],
+    'react|interface|front|composant|ui |ux |design': ['megan','lauren'],
+    'electron|build|deploy|ci |cd |serveur': ['arjun','kevin'],
+    'partition|score|musicxml': ['chloe','victor'],
     'cours|leçon|pédagogie|apprendre|exercice': ['emily','sophie'],
-    'jeu|gamif|xp|point|badge|récompense': ['zoe'],
-    'vidéo|script|tutoriel|contenu': ['ethan'],
+    'jeu|gamif|xp|badge|récompense': ['zoe'],
+    'vidéo|tutoriel|contenu': ['ethan'],
     'traduc|anglais|espagnol|langue|i18n': ['carmen'],
     'test|bug|qualité|qa': ['jake'],
     'sécurité|auth|chiffr|rgpd|hack': ['sam'],
     'product|roadmap|sprint|backlog|priorit': ['adam']
   };
-  for (const [pattern, ids] of Object.entries(map)) {
+  for (const [pattern, ids] of Object.entries(topicMap)) {
     if (lower.match(new RegExp(pattern))) targets.push(...ids);
   }
-  return [...new Set(targets)];
+
+  // Remove laila from targets (don't dispatch to herself)
+  return [...new Set(targets)].filter(id => id !== 'laila');
 }
 
 async function sendMessage() {
@@ -382,6 +414,7 @@ async function sendMessage() {
   const typingId = currentAgent.id;
   chatHistories[typingId].push({type:'typing', text:'...', time:''});
   renderMessages(typingId);
+  setAgentWorking(typingId, true);
 
   try {
     const history = chatHistories[currentAgent.id]
@@ -396,6 +429,7 @@ async function sendMessage() {
     if (idx > -1) chatHistories[typingId].splice(idx, 1);
     chatHistories[typingId].push({type:'agent', text: reply, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
     renderMessages(typingId);
+    setAgentWorking(typingId, false);
 
     // If Laïla (secretary), really dispatch to target agents
     if (currentAgent.secretary) {
@@ -415,18 +449,22 @@ async function sendMessage() {
         chatHistories[targetId].push({type:'system', text:`📨 Message transmis par Laïla`, time});
         chatHistories[targetId].push({type:'user', text, time});
         // Call API for target agent
+        setAgentWorking(targetId, true);
         try {
           const targetReply = await callAgentAPI(targetAgent, `Laïla m'a transmis cette demande du patron : "${text}". Réponds directement au patron.`, []);
           chatHistories[targetId].push({type:'agent', text: targetReply, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
+          setAgentWorking(targetId, false);
           // Notify in Laïla's chat
           chatHistories[typingId].push({type:'system', text:`✅ ${targetAgent.name} a répondu — ouvrez son chat pour voir`, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
           renderMessages(typingId);
         } catch (e) {
+          setAgentWorking(targetId, false);
           chatHistories[targetId].push({type:'agent', text:`Désolé, je n'ai pas pu traiter cette demande pour le moment.`, time});
         }
       }
     }
   } catch (e) {
+    setAgentWorking(typingId, false);
     const idx = chatHistories[typingId].findIndex(m => m.type === 'typing');
     if (idx > -1) chatHistories[typingId].splice(idx, 1);
     let response = currentAgent.secretary ? dispatchMessage(text) : generateResponse(currentAgent, text);
