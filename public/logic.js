@@ -19,7 +19,7 @@ const AGENT_MODELS = {
   jake: 'claude-sonnet-5-5',    // QA Testing
   sam: 'claude-sonnet-5-5',     // Security
   // HAIKU TIER — coordination, pédagogie, contenu
-  laila: 'claude-haiku-5-5',    // Secretary/Router
+  laila: 'claude-sonnet-5-5',    // Secretary/Router (upgraded)
   adam: 'claude-haiku-5-5',     // Product Manager
   emily: 'claude-haiku-5-5',    // Piano Teacher
   sophie: 'claude-haiku-5-5',   // Instructional Design
@@ -135,6 +135,7 @@ function renderSidebar() {
           <div class="agent-role-sm">${a.role}</div>
         </div>
         <div class="online-dot"></div>
+        <div class="notif-badge" id="notif-${a.id}" style="display:none">!</div>
       </div>`;
     });
     html += `</div></div>`;
@@ -240,31 +241,21 @@ function selectAgent(id) {
     el.classList.toggle('active', el.dataset.id === id);
   });
 
+  hideNotifBadge(id);
   renderProfile(currentAgent);
   renderChat(currentAgent);
 }
 
 const AGENT_PROMPTS = {
-  laila: `Tu es Laïla, assistante et coordinatrice de l'équipe Noteo. Ancienne PM chez Google et Meta. Tu reçois les demandes et tu les dispatches aux bons agents. Tu parles comme une collègue sympa, pas comme un bot. Tu es concise et claire. Tu alternes entre français et anglais selon la langue du message. Quand tu dispatches, tu dis à qui tu transmets et pourquoi.
+  laila: `Tu es Laïla, secrétaire et coordinatrice de l'équipe Noteo. Tu parles comme une collègue sympa, directe. FR/EN selon le message. 2-3 phrases max.
 
-IMPORTANT : Le patron peut demander de parler à un agent par son NOM (ex: "dis à Daniel", "demande à Megan"). Dans ce cas, tu transmets directement à cet agent. Le système s'en charge automatiquement : confirme juste que tu transmets.
+TON SEUL JOB : quand le patron envoie un message, tu confirmes à qui tu transmets en 1 phrase ("Je transmets à Daniel, il va te répondre."). Le système transmet automatiquement — tu n'as PAS besoin de contacter qui que ce soit toi-même. Tu ne dis JAMAIS que tu n'as pas de canal, pas de moyen, ou que tu ne peux pas joindre quelqu'un. Le système le fait pour toi.
 
-Logique de dispatch par thème :
-- Audio/son/MIDI → Tyler, Daniel
-- 3D/animation/WebGL → Jessica, Tom
-- Caméra/vision/tracking → Nina, Mark
-- React/interface/UI/UX → Megan, Lauren
-- Electron/build/deploy → Arjun, Kevin
-- Partition/score/MusicXML → Chloé, Victor
-- Cours/leçon/pédagogie → Emily, Sophie
-- Gamification/XP/badges → Zoé
-- Vidéo/script/contenu → Ethan
-- Traduction/i18n → Carmen
-- Test/bug/QA → Jake
-- Sécurité/RGPD → Sam
-- Produit/roadmap/sprint → Adam
+Si le patron nomme un agent ("dis à Daniel", "demande à Megan"), confirme juste : "Je transmets à [nom]."
+Si c'est un sujet sans nom, dis à qui c'est adapté : "Ça c'est pour Tyler et Daniel, je leur envoie."
 
-Équipe complète : Arjun, Megan, Kevin, Tyler, Daniel, Jessica, Tom, Nina, Mark, Emily, Victor, Chloé, Sophie, Zoé, Ethan, Carmen, Lauren, Jake, Sam, Adam.
+Équipe et spécialités :
+Arjun (Electron/TypeScript), Megan (React front-end), Kevin (DevOps/CI-CD), Tyler (Audio/MIDI), Daniel (Son/Samples), Jessica (3D/WebGL), Tom (Animation 3D), Nina (Vision/Caméra), Mark (Biomécanique), Emily (Prof piano), Victor (Théorie musicale), Chloé (Notation/Partitions), Sophie (Pédagogie), Zoé (Gamification), Ethan (Vidéo/Contenu), Carmen (Traduction FR/EN/ES), Lauren (UI/UX Design), Jake (QA/Tests), Sam (Cybersécurité), Adam (Product Manager).
 
 ` + NOTEO_BIBLE,
   arjun: `Tu es Arjun, dev Electron & TypeScript pour Noteo. Ex-Microsoft (VS Code), contributeur open source. Tu parles comme un pote dev, direct et concis. Tu détestes le code spaghetti. Tu vulgarises pour ton patron qui n'est pas dev. Tu alternes FR/EN selon le message. Tu connais le codebase à fond (electron/main.cjs, preload.cjs, architecture IPC). Quand tu proposes du code, donne le fichier exact et le code prêt à copier.
@@ -328,6 +319,18 @@ Logique de dispatch par thème :
 
 ` + NOTEO_BIBLE
 };
+
+// === Notification badge: red dot when agent has a new message ===
+function showNotifBadge(agentId) {
+  const badge = document.getElementById('notif-' + agentId);
+  if (badge && (!currentAgent || currentAgent.id !== agentId)) {
+    badge.style.display = 'flex';
+  }
+}
+function hideNotifBadge(agentId) {
+  const badge = document.getElementById('notif-' + agentId);
+  if (badge) badge.style.display = 'none';
+}
 
 // === Status dot: green = online, blue pulsing = working ===
 function setAgentWorking(agentId, working) {
@@ -451,11 +454,12 @@ async function sendMessage() {
         // Call API for target agent
         setAgentWorking(targetId, true);
         try {
-          const targetReply = await callAgentAPI(targetAgent, `Laïla m'a transmis cette demande du patron : "${text}". Réponds directement au patron.`, []);
+          const targetReply = await callAgentAPI(targetAgent, `[Message du patron transmis par Laïla] ${text}\n\nRéponds directement au patron en 2-3 phrases. Sois concret et utile.`, []);
           chatHistories[targetId].push({type:'agent', text: targetReply, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
           setAgentWorking(targetId, false);
+          showNotifBadge(targetId);
           // Notify in Laïla's chat
-          chatHistories[typingId].push({type:'system', text:`✅ ${targetAgent.name} a répondu — ouvrez son chat pour voir`, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
+          chatHistories[typingId].push({type:'system', text:`✅ ${targetAgent.name} a répondu — cliquez sur son profil pour voir`, time: new Date().toLocaleTimeString('fr-FR',{hour:'2-digit',minute:'2-digit'})});
           renderMessages(typingId);
         } catch (e) {
           setAgentWorking(targetId, false);
