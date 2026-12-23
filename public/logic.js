@@ -404,8 +404,9 @@ function detectDispatchTargets(text) {
   ];
   const nameTargets = [];
   for (const [name, id] of nameMap) {
-    // Word boundary: space/punctuation before and after the name
-    if (new RegExp('(?:^|[\\s,;:.!?()«»"\\'/-])' + name + '(?:[\\s,;:.!?()«»"\\'/-]|$)', 'i').test(text)) {
+    // Word boundary: match name surrounded by non-letter characters
+    const re = new RegExp("(?:^|[^a-zA-ZÀ-ÿ])" + name + "(?:[^a-zA-ZÀ-ÿ]|$)", "i");
+    if (re.test(text)) {
       nameTargets.push(id);
     }
   }
