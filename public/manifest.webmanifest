@@ -1,0 +1,16 @@
+{
+  "name": "Noteo Team",
+  "short_name": "Noteo",
+  "description": "Discuter, appeler et organiser des réunions avec l'équipe de Noteo.",
+  "lang": "fr",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0e1417",
+  "theme_color": "#151d21",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

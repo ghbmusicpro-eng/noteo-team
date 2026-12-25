@@ -5,10 +5,11 @@
 //   3. Statuts et alertes 7. Affichage
 //   4. Appel au modèle    8. Saisie, dictée, démarrage
 // Les prompts sont dans prompts.js, l'équipe et les photos dans data.js, les voix dans voice.js,
-// les changements du code de Noteo dans changes.js, les appels et les réunions dans room.js.
+// les changements du code de Noteo dans changes.js, les maquettes dans mockups.js, les appels et les réunions dans room.js,
+// la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v8';
+const VERSION = 'v10.2';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -65,12 +66,17 @@ function writeMemory(change) {
   change(work.objectStore('messages'));
   work.commit?.(); // tout de suite : la page peut se fermer juste après
 }
-const save = (id, m) => writeMemory(store => store.put({ ...m, agent: id }));
+function save(id, m) {
+  m.maj = Math.max(Date.now(), (m.maj || 0) + 1); // entre deux appareils, la version la plus récente gagne
+  writeMemory(store => store.put({ ...m, agent: id }));
+  syncSaved(id, m);
+}
 const saveUnread = () => { try { localStorage.setItem(UNREAD_STORE, JSON.stringify(unread)); } catch { /* simple compteur */ } };
 
 function forget(id, m) {
   chats[id] = chats[id].filter(x => x !== m);
   writeMemory(store => store.delete(m.key));
+  syncForgot(id, m);
   refreshChat(id);
 }
 
@@ -94,7 +100,26 @@ async function loadMemory() {
       delete m.pending;
       delete m.unfolded;
       if (m.change) delete m.change.busy;
-      if (m.sent?.state === 'wait') m.sent.state = 'cut';
+    }
+  }
+}
+
+// Cet appareil, pour savoir qui a commencé un travail.
+const DEVICE = (() => {
+  const made = Math.random().toString(36).slice(2, 10);
+  try { return localStorage.getItem('noteo-team-appareil') || (localStorage.setItem('noteo-team-appareil', made), made); } catch { return made; }
+})();
+
+// Un travail coupé par la fermeture de la page ne finira jamais. S'il est fait par un autre appareil, on lui laisse dix minutes.
+const isAbandoned = m => !m.by || m.by === DEVICE || Date.now() - (m.maj || 0) > 600000;
+function closeUnfinished() {
+  for (const [id, list] of Object.entries(chats)) {
+    for (const m of list) {
+      const sent = m.sent?.state === 'wait', drawing = m.mockup?.state === 'dessin';
+      if (!(sent || drawing) || !isAbandoned(m)) continue;
+      if (sent) m.sent.state = 'cut';
+      else m.mockup.state = 'coupee';
+      save(id, m);
     }
   }
 }
@@ -105,18 +130,26 @@ const plain = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').re
 const now = () => new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
 // La clé d'un message commence par son heure d'arrivée. Donne « Aujourd'hui », « Hier » ou « lundi 21 décembre ».
+const dateOf = m => new Date(parseInt(m.key.slice(0, 8), 36));
 function dayOf(m) {
-  const day = new Date(parseInt(m.key.slice(0, 8), 36)), days = Math.round((new Date().setHours(12, 0, 0, 0) - new Date(day).setHours(12, 0, 0, 0)) / 86400000);
+  const day = dateOf(m), days = Math.round((new Date().setHours(12, 0, 0, 0) - new Date(day).setHours(12, 0, 0, 0)) / 86400000);
   return days === 0 ? "Aujourd'hui" : days === 1 ? 'Hier' : day.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+}
+
+// L'heure d'un nouveau message. Si l'autre appareil avance un peu, il passe quand même après le dernier message reçu.
+function nextTime(id) {
+  const t = Date.now(), last = chats[id]?.length ? +dateOf(chats[id].at(-1)) : 0;
+  return last >= t && last - t < 3600000 ? last + 1 : t;
 }
 
 let serial = 0;
 function addMessage(id, message) {
   const order = (serial++ % 46656).toString(36).padStart(3, '0'); // garde l'ordre des messages arrivés à la même milliseconde
-  const m = { key: Date.now().toString(36) + order + Math.random().toString(36).slice(2, 5), time: now(), ...message };
+  const m = { key: nextTime(id).toString(36) + order + Math.random().toString(36).slice(2, 5), time: now(), ...message };
   (chats[id] ||= []).push(m);
   save(id, m);
   refreshChat(id);
+  paintStatus(id);
   return m;
 }
 
@@ -134,16 +167,22 @@ function statusOf(id) {
   return '';
 }
 
+// Met à jour la ligne d'un agent dans la liste : pastille, aperçu, heure, messages non lus, et sa place.
 function paintStatus(id) {
-  const item = document.querySelector(`.agent-item[data-id="${id}"]`);
-  if (!item) return;
-  const status = statusOf(id);
-  const dot = item.querySelector('.online-dot');
+  const row = document.querySelector(`.agent-item[data-id="${id}"]`);
+  if (!row) return;
+  const status = statusOf(id), { text, look, last } = previewOf(id);
+  const dot = row.querySelector('.online-dot'), badge = row.querySelector('.notif-badge'), preview = row.querySelector('.preview');
   dot.className = `online-dot ${status}`.trim();
   dot.title = STATUS_LABEL[status];
-  const badge = item.querySelector('.notif-badge');
+  preview.textContent = text;
+  preview.className = `preview ${look || ''}`.trim();
+  row.querySelector('time').textContent = last ? shortDate(last) : '';
   badge.hidden = !unread[id];
   badge.textContent = unread[id] || '';
+  if (currentAgent?.id === id) paintHeaderState();
+  sortRows();
+  paintKeys();
   const total = Object.values(unread).reduce((a, b) => a + b, 0);
   document.title = (total ? `(${total}) ` : '') + 'Noteo Team';
 }
@@ -160,6 +199,7 @@ function markRead(id) {
   if (!unread[id]) return;
   delete unread[id];
   saveUnread();
+  syncUnread(id);
   paintStatus(id);
 }
 
@@ -168,6 +208,7 @@ function notifyBoss(id, text, title) {
   if (isOnScreen(id)) return paintStatus(id);
   unread[id] = (unread[id] || 0) + 1;
   saveUnread();
+  syncUnread(id);
   paintStatus(id);
   showToast(id, text, title);
 }
@@ -208,12 +249,68 @@ const ERROR_TEXT = {
   reseau: 'la connexion a été coupée'
 };
 
-const callModel = (id, messages, think, oral, live) =>
-  askModel({ model: think ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think }, live);
+const callModel = (id, messages, think, oral, live) => {
+  const request = { model: think ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think };
+  return live?.fast ? askFastest(request, live) : askModel(request, live);
+};
+
+// === COURSE : au téléphone, c'est le modèle le plus rapide qui répond ===
+// La première question part à tous. Le premier qui commence à écrire garde la parole, les autres sont arrêtés.
+// Ensuite on n'interroge que le plus rapide, et le suivant seulement s'il traîne ou tombe en panne. On refait la course chaque jour.
+const RACERS = [SONNET, HAIKU, 'gemini-3.8-flash', 'gpt-6-luna'];
+const SPEED_STORE = 'noteo-team-vitesse';
+let speed = {}; // { modèle: temps moyen avant le premier mot, en ms, at: date de la course }
+let racing = false; // la course du jour est en cours
+try { speed = JSON.parse(localStorage.getItem(SPEED_STORE)) || {}; } catch { /* la course sera refaite */ }
+
+function learnSpeed(model, ms) {
+  speed[model] = Math.round(speed[model] ? speed[model] * 0.6 + ms * 0.4 : ms);
+  try { localStorage.setItem(SPEED_STORE, JSON.stringify(speed)); } catch { /* retenu seulement pour cette visite */ }
+}
+
+function askFastest(request, { onText, signal }) {
+  if (!(Date.now() - speed.at < 86400000)) speed = { at: Date.now() };
+  const everyone = !racing && RACERS.some(m => !speed[m]);
+  const order = [...RACERS].sort((a, b) => (speed[a] || Infinity) - (speed[b] || Infinity) || 0);
+  const runs = [];
+  let winner = null, left = order.length;
+  racing ||= everyone;
+  return new Promise((resolve, reject) => {
+    const launch = () => {
+      const run = { model: order[runs.length], stop: new AbortController(), from: Date.now() };
+      runs.push(run);
+      signal.addEventListener('abort', () => run.stop.abort(signal.reason));
+      askModel({ ...request, model: run.model }, {
+        tries: 1, signal: run.stop.signal,
+        onText: text => {
+          if (!run.started) learnSpeed(run.model, Date.now() - run.from);
+          run.started = true;
+          if (!winner) {
+            winner = run;
+            if (!everyone) runs.forEach(other => other !== run && other.stop.abort('perdu'));
+          }
+          if (winner === run) onText(text);
+          else run.stop.abort('perdu'); // pendant la course, on attend juste son premier mot pour connaître son temps
+        }
+      }).then(text => winner === run && resolve(text), error => {
+        if (winner === run || signal.aborted) return reject(error);
+        if (winner) return;
+        run.over = true;
+        learnSpeed(run.model, 20000); // en panne : le dernier choix la prochaine fois
+        if (!runs.every(r => r.over)) return;
+        if (runs.length < order.length) launch();
+        else reject(error);
+      }).finally(() => { if (everyone && !--left) racing = false; });
+    };
+    launch();
+    if (everyone) while (runs.length < order.length) launch();
+    else setTimeout(() => { if (!winner && !signal.aborted && runs.length === 1) launch(); }, Math.max(1500, speed[order[0]] * 1.4));
+  });
+}
 
 // Avec live = { onText, signal }, le texte arrive au fil de l'eau : onText reçoit tout ce qui est déjà écrit.
 // Annuler avec la raison « coupe » garde ce qui a été reçu ; toute autre annulation jette la demande.
-function askModel(request, { onText, signal } = {}) {
+function askModel(request, { onText, signal, tries = 2 } = {}) {
   const body = onText ? { ...request, stream: true } : request;
   return withSlot(async () => {
     for (let attempt = 1; ; attempt++) {
@@ -234,10 +331,10 @@ function askModel(request, { onText, signal } = {}) {
         if (e.message === ERROR_TEXT.acces) throw e;
       }
       if (signal?.aborted && !(signal.reason === 'coupe' && text)) throw new Error('annulé');
-      if (signal?.aborted) return text.replace(/<(envoyer|lire|accord|reunion|travail)\b(?![\s\S]*<\/\1>)[\s\S]*$/i, ''); // balise à moitié écrite
+      if (signal?.aborted) return text.replace(/<(envoyer|lire|accord|reunion|modifier|maquette|travail)\b(?![\s\S]*<\/\1>)[\s\S]*$/i, ''); // balise à moitié écrite
       if (text) return text; // coupure en pleine réponse : on garde ce qui est arrivé
       const code = data?.code || 'reseau';
-      if (attempt === 1 && code !== 'cle' && code !== 'credits') {
+      if (attempt < tries && code !== 'cle' && code !== 'credits') {
         await new Promise(r => setTimeout(r, 1200));
         continue;
       }
@@ -260,7 +357,7 @@ async function* readEvents(stream) {
 
 // === 5. BALISES ÉCRITES PAR LES AGENTS ===
 // <envoyer a="...">…</envoyer>   <lire>…</lire>   <accord>…</accord>   <reunion avec="...">…</reunion>
-// <modifier titre="...">…</modifier> (voir changes.js)   <travail>…</travail> (au téléphone)
+// <modifier titre="...">…</modifier> (voir changes.js)   <maquette titre="...">…</maquette> (voir mockups.js)   <travail>…</travail> (au téléphone)
 const readAttr = (attrs, name) => {
   const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|“([^”]*)”|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
   return m ? (m[1] ?? m[2] ?? m[3] ?? m[4]).trim() : '';
@@ -268,8 +365,9 @@ const readAttr = (attrs, name) => {
 
 function parseTags(raw) {
   const sends = [], reads = [];
-  let approval = '', meeting = null, change = null, job = '';
+  let approval = '', meeting = null, change = null, mockup = null, job = '';
   const text = raw
+    .replace(/<maquette\b([^>]*)>([\s\S]*?)(?:<\/maquette>|$)/gi, (_, attrs, body) => { mockup = parseMockup(attrs, body); return ''; })
     .replace(/<modifier\b([^>]*)>([\s\S]*?)(<\/modifier>|$)/gi, (_, attrs, body, end) => { change = parseChange(attrs, body, Boolean(end)); return ''; })
     .replace(/<travail>([\s\S]*?)(?:<\/travail>|$)/gi, (_, what) => { job = what.trim(); return ''; })
     .replace(/<envoyer\b([^>]*)>([\s\S]*?)(?:<\/envoyer>|$)/gi, (_, attrs, message) => {
@@ -287,7 +385,7 @@ function parseTags(raw) {
     .replace(/<reunion\b([^>]*)>([\s\S]*?)(?:<\/reunion>|$)/gi, (_, attrs, topic) => { meeting = { with: readAttr(attrs, 'avec'), topic: topic.trim() }; return ''; })
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting, change, job };
+  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting, change, mockup, job };
 }
 
 // « daniel », « Tyler et Daniel », « Audio & MIDI », « tous » -> liste d'agents
@@ -320,12 +418,14 @@ function claimsSending(id, text) {
 
 // Un agent qui annonce une action sans la balise n'a rien fait. Renvoie de quoi le faire corriger, ou rien.
 const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare)|je (?:modifie|corrige|remplace|prepare) |version test)\b/;
+const SAYS_DRAWING = /\b(?:je (?:vous |te |la |le |les |l')*(?:prepare|dessine|fais|montre|refais|modifie|mets a jour)|je vais (?:vous |te |la |le |les |l')*(?:preparer|dessiner|faire|montrer|refaire|modifier|mettre a jour)|voici)\b[^.!?]{0,80}\b(?:maquette|prototype|apercu)\b/;
 const SAYS_JOB = /\b(je m'en occupe|je m'y mets|je (?:le|la|les) (?:fais|prepare)|je (?:regarde|verifie) (?:ca|le code|dans le code|et je)|je vais (?:le |la |les |l'|vous )*(?:faire|modifier|changer|corriger|ajouter|regarder|verifier|preparer|lire))\b/;
 function brokenPromise(id, out, sends, oral) {
   const t = plain(out.text), fix = "Si tu ne le fais pas maintenant, réécris ta réponse sans l'annoncer.";
-  if (sends.length || out.meeting || t.endsWith('?')) return '';
+  if (sends.length || out.meeting || out.mockup || t.endsWith('?')) return '';
   if (claimsSending(id, out.text)) return "Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi.";
   if (id === 'laila') return '';
+  if (!out.job && SAYS_DRAWING.test(t)) return `Ta réponse annonce une maquette, mais elle ne contient aucune balise <maquette> : le patron ne verra rien. Réécris ta réponse complète avec la balise. ${fix}`;
   if (oral && !out.job && SAYS_JOB.test(t)) return `Ta réponse promet un travail, mais elle ne contient aucune balise <travail> : rien ne se fera. Réécris ta réponse complète avec la balise. ${fix}`;
   if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
   return '';
@@ -333,14 +433,20 @@ function brokenPromise(id, out, sends, oral) {
 
 // Le texte sans les balises, même si la dernière est encore en train de s'écrire : c'est ce qu'on peut dire à voix haute.
 const withoutTags = raw => raw
-  .replace(/<(envoyer|lire|accord|reunion|modifier|travail)\b[\s\S]*?<\/\1>/gi, '')
-  .replace(/<(?:envoyer|lire|accord|reunion|modifier|travail)\b[\s\S]*$/i, '')
+  .replace(/<(envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*?<\/\1>/gi, '')
+  .replace(/<(?:envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*$/i, '')
   .replace(/<\/?\w*$/, '');
 
-async function readFiles(paths, budget, version) {
+async function readFiles(paths, budget, version, reader) {
   let left = budget;
   const parts = await Promise.all(paths.map(async path => {
     try {
+      const [, whose] = /^maquette(?:\/(\w+))?$/i.exec(path) || []; // « maquette » : la sienne, « maquette/lauren » : celle de Lauren
+      if (whose !== undefined || /^maquette$/i.test(path)) {
+        const shown = lastMockup(whose ? AGENTS.find(a => a.id === plain(whose) || plain(a.name) === plain(whose))?.id : reader);
+        if (!shown) throw new Error('aucune maquette dans cette conversation');
+        return { path: `maquette « ${shown.mockup.title} »`, body: shown.mockup.html };
+      }
       if (!/^[\w./@-]+$/.test(path) || path.includes('..')) throw new Error('chemin invalide');
       const res = await fetch(`${REPO_RAW}${version}/${path}`);
       if (!res.ok) throw new Error(res.status === 404 ? "ce fichier n'existe pas" : `erreur ${res.status}`);
@@ -370,7 +476,7 @@ function asApiMessage(id, m, asked) {
     }[state];
     return { role: 'user', content: `[Système] Ton message est bien parti à ${who} : « ${message} ». ${outcome}` };
   }
-  if (m.from === id) return [{ role: 'assistant', content: m.raw || m.text }, ...(m.change ? [{ role: 'user', content: changeNews(m.change) }] : [])];
+  if (m.from === id) return [{ role: 'assistant', content: m.raw || m.text }, ...(m.change ? [{ role: 'user', content: changeNews(m.change) }] : []), ...(m.mockup ? [{ role: 'user', content: mockupNews(m.mockup) }] : [])];
   if (m.job) return { role: 'user', content: `[Système] ${asked ? "Le travail que tu viens de promettre au patron pendant l'appel" : "Un travail promis pendant l'appel, que tu fais à côté"} : ${m.job}\n${asked ? "Fais-le maintenant, pour de vrai. Ta réponse s'affichera" : "Le résultat s'affiche"} dans votre conversation écrite.` };
   if (m.api) return { role: 'user', content: m.api };
   if (m.from === BOSS) return { role: 'user', content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}]\n${m.text}` };
@@ -410,11 +516,11 @@ async function takeTurn(id, trigger, options) {
     const base = [...contextFor(id, trigger), asApiMessage(id, trigger, true)];
     const extra = [], sends = [];
     const retry = (raw, why) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: `[Système] ${why}` });
-    let approval = '', change = null, trouble = '', rounds = 0, fixes = 0, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out;
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out;
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
-      raw = await callModel(id, [...base, ...extra], rounds + fixes > 0 && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)) });
+      raw = await callModel(id, [...base, ...extra], rounds + fixes > 0 && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)), fast: !corrected && id !== 'laila' });
       out = parseTags(raw);
       if (spoken) out.text = spoken; // correction après coup : ce qui a été dit reste dit
       if (live?.signal.aborted) { // le patron a coupé la parole : on garde ce qui était écrit, et rien d'autre ne part
@@ -424,6 +530,10 @@ async function takeTurn(id, trigger, options) {
         approval = '';
         break;
       }
+      if (oral && trigger.text && (out.reads.length || out.change)) { // au téléphone, lire et coder se fait à côté
+        out = { ...out, job: out.job || trigger.text, text: out.text || "Je m'en occupe.", reads: [], change: null };
+        raw = `${withoutTags(raw).trim() || out.text}\n<travail>${out.job}</travail>`;
+      }
       if (canSend) sends.push(...out.sends);
       approval = out.approval || approval;
 
@@ -431,7 +541,7 @@ async function takeTurn(id, trigger, options) {
         rounds++;
         line?.close(withoutTags(raw));
         const note = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.join(', ')}` });
-        const files = await readFiles(out.reads, budget, await codeVersion(id));
+        const files = await readFiles(out.reads, budget, await codeVersion(id), id);
         budget = files.left;
         if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
@@ -466,15 +576,21 @@ async function takeTurn(id, trigger, options) {
       if (unknown.length) addMessage(id, { info: `⚠️ Personne ne porte ce nom dans l'équipe : ${unknown.join(', ')}` });
     }
     if (change && !out.text) out.text = 'Mon changement est prêt.';
+    if (out.mockup && to === BOSS) {
+      mockup = { ...out.mockup, state: 'dessin', ask: trigger.text || trigger.job || '' };
+      if (mockup.html) raw = raw.replace(mockup.html, '(la page complète)'); // gardée une seule fois
+      out.text ||= 'Je vous dessine ça.';
+    }
     if (!out.text && !sends.length && !approval && !invite && !out.job) throw new Error(ERROR_TEXT.vide);
     if (out.text || approval || invite) {
-      const m = addMessage(id, { from: id, to, text: out.text, raw, ...(approval && { approval }), ...(invite && { invite }), ...(change && { change }) });
-      if (live) live.saved = sends.length || out.job ? 'envoi' : [trigger, m]; // ce qu'il faudrait effacer si le patron n'avait pas fini sa phrase
+      const m = addMessage(id, { from: id, to, text: out.text, raw, ...(approval && { approval }), ...(invite && { invite }), ...(change && { change }), ...(mockup && { mockup, by: DEVICE }) });
+      if (live) live.saved = sends.length || out.job || mockup ? 'envoi' : [trigger, m]; // ce qu'il faudrait effacer si le patron n'avait pas fini sa phrase
       if (to === BOSS) {
         roomHears(id, m, live && { line, raw: withoutTags(raw), done: corrected, cut: live.signal.aborted });
         notifyBoss(id, out.text || approval || 'La réunion est prête.', approval ? `${nameOf(id)} attend votre accord` : `${nameOf(id)} vous a écrit`);
       }
       if (change) watchChange(id, m);
+      if (mockup) drawMockup(id, m);
     } else line?.close(''); // rien à dire, juste des envois
     if (trouble) addMessage(id, { info: `⚠️ Le changement n'a pas été appliqué, rien n'a été modifié : ${trouble}.`, api: `[Système] Ton changement n'a pas été appliqué : ${trouble}. Rien n'a été modifié.` });
     if (canSend && !sends.length && corrected && claimsSending(id, out.text)) {
@@ -483,7 +599,7 @@ async function takeTurn(id, trigger, options) {
     if (out.job && oral) startJob(id, out.job);
     return { text: out.text, followUp: sends.length ? sendAll(id, sends, { oral, live }) : null };
   } catch (error) {
-    if (live?.signal.aborted) return cancel();
+    if (live?.signal.aborted) return live.signal.reason === 'repris' ? cancel() : null; // coupé avant le premier mot : sa question reste
     const m = addMessage(id, { error: `${nameOf(id)} n'a pas pu répondre : ${error.message}.` });
     retries.set(m.key, () => {
       forget(id, m);
@@ -536,7 +652,7 @@ async function sendAll(from, sends, call) {
 }
 
 async function deliver(from, { to, message, back }, forBoss, canSend) {
-  const line = addMessage(from, { sent: { to, message, state: 'wait', back } });
+  const line = addMessage(from, { sent: { to, message, state: 'wait', back }, by: DEVICE });
   if (forBoss) settleApprovals(to);
   const inbox = addMessage(to, {
     from, text: message, pending: true, viaLaila: forBoss,
@@ -588,70 +704,211 @@ function formatText(text) {
     .replace(/\n*\u0001(\d+)\u0002\n*/g, (_, i) => `<pre><code>${esc(blocks[i])}</code></pre>`);
 }
 
-function getAvatar(agent, size = 'sm') {
-  const photo = PHOTOS[agent.id];
-  const sec = agent.secretary ? ' secretary' : '';
-  if (photo) {
-    if (size === 'sm') return `<img class="agent-avatar-sm${sec}" src="${photo}" alt="">`;
-    if (size === 'md') return `<img class="chat-header-avatar" src="${photo}" alt="">`;
-    return `<img class="profile-avatar${sec}" src="${photo}" alt="${esc(agent.name)}">`;
-  }
-  const colors = ['#6366f1', '#ec4899', '#14b8a6', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444'];
-  return `<div class="avatar-initials ${size}" style="background:${colors[agent.name.charCodeAt(0) % colors.length]}">${agent.name.charAt(0)}</div>`;
+const svg = path => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+const GLYPHS = {
+  back: '<path d="M15 5l-7 7 7 7"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  more: '<path d="M12 5.5v.01M12 12v.01M12 18.5v.01" stroke-width="3.4"/>',
+  phone: '<path d="M20.5 16.2v2.6a1.8 1.8 0 0 1-2 1.8A17.6 17.6 0 0 1 3.4 5.5a1.8 1.8 0 0 1 1.8-2h2.6A1.8 1.8 0 0 1 9.6 5c.1.9.3 1.7.6 2.5a1.8 1.8 0 0 1-.4 1.9l-1.1 1.1a14.3 14.3 0 0 0 4.8 4.8l1.1-1.1a1.8 1.8 0 0 1 1.9-.4c.8.3 1.6.5 2.5.6a1.8 1.8 0 0 1 1.5 1.8z"/>',
+  people: '<circle cx="9" cy="8" r="3.4"/><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0M16 4.9a3.4 3.4 0 0 1 0 6.2M17.8 14.6a6.2 6.2 0 0 1 3.4 5.4"/>'
+};
+// Une icône par département, dans l'ordre du clavier. La première touche est toute l'équipe.
+const DEPT_GLYPHS = {
+  '': GLYPHS.people,
+  'Direction': '<path d="M4 18.5h16M4.5 15.5L3 7.5l5 3.5 4-6 4 6 5-3.5-1.5 8z"/>',
+  'Core Dev': '<path d="M8 7l-5 5 5 5M16 7l5 5-5 5M13.5 4.5l-3 15"/>',
+  'Audio & MIDI': '<path d="M4 10v4M8 6v12M12 3v18M16 7v10M20 10v4"/>',
+  '3D & Vision': '<path d="M12 3l8 4.5v9L12 21l-8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/>',
+  'Musique': '<path d="M9 18V5.5L20 3v12.5"/><circle cx="6.2" cy="18" r="2.8"/><circle cx="17.2" cy="15.5" r="2.8"/>',
+  'Contenu': '<path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19zM14 6.5l3.5 3.5"/>',
+  'QA & Design': '<path d="M12 3l8 3v5.5c0 5-3.6 7.9-8 9.5-4.4-1.6-8-4.5-8-9.5V6zM8.5 12l2.5 2.5 4.5-5"/>'
+};
+
+const getAvatar = (agent, size = 'sm') => PHOTOS[agent.id]
+  ? `<img class="avatar ${size}" src="${PHOTOS[agent.id]}" alt="">`
+  : `<span class="avatar avatar-initials ${size}">${agent.name.charAt(0)}</span>`;
+
+// Le bouton « retour » du téléphone ferme ce qui est ouvert, du plus récent au plus ancien.
+// spare : crans d'historique devenus libres, réutilisés par la prochaine ouverture.
+const narrow = matchMedia('(max-width: 820px), (max-height: 480px) and (pointer: coarse)'); // la même règle que dans style.css
+const isNarrow = () => narrow.matches;
+const layers = [];
+let spare = 0;
+function openLayer(close) {
+  layers.push(close);
+  if (spare) spare--;
+  else history.pushState(null, '');
+}
+function freeLayer() {
+  layers.pop();
+  spare++;
+}
+const goBack = () => history.back();
+window.addEventListener('popstate', () => { if (layers.length) layers.pop()(); else if (spare) spare--; });
+
+function openBox(id, onClose) {
+  const box = document.getElementById(id);
+  box.showModal();
+  openLayer(() => { box.close(); onClose?.(); });
 }
 
+// === LA LISTE ET SON CLAVIER ===
+let deptFilter = ''; // département choisi sur le clavier, vide : toute l'équipe
+
 function renderSidebar() {
-  document.getElementById('deptList').innerHTML = DEPTS.map(dept => `
-    <div class="dept-group">
-      <div class="dept-title open" onclick="this.classList.toggle('open');this.nextElementSibling.style.display=this.classList.contains('open')?'block':'none'">
-        <span class="arrow">▶</span> <span>${dept.icon} ${esc(dept.name)}</span>
-      </div>
-      <div class="dept-agents">${AGENTS.filter(a => a.dept === dept.name).map(a => `
-        <div class="agent-item" data-id="${a.id}" onclick="selectAgent('${a.id}')">
-          <div class="avatar-wrap">${getAvatar(a, 'sm')}<span class="online-dot"></span></div>
-          <div class="agent-info-sm">
-            <div class="agent-name-sm">${esc(a.name)}</div>
-            <div class="agent-role-sm">${esc(a.role)}</div>
-          </div>
-          <span class="notif-badge" hidden></span>
-        </div>`).join('')}
-      </div>
-    </div>`).join('');
+  document.getElementById('keys').innerHTML = ['', ...DEPTS.map(d => d.name)].map(name =>
+    `<button type="button" class="key" data-key="${esc(name)}" aria-pressed="${name === deptFilter}">${svg(DEPT_GLYPHS[name])}<span>${esc(name || 'Équipe')}</span><i hidden></i></button>`).join('');
+  document.getElementById('deptList').innerHTML = AGENTS.map(a => `
+    <button type="button" class="agent-item" data-id="${a.id}">
+      <span class="avatar-wrap">${getAvatar(a)}<span class="online-dot"></span></span>
+      <span class="row-text">
+        <span class="row-line"><strong>${esc(a.name)}</strong><time></time></span>
+        <span class="row-line"><span class="preview"></span><span class="notif-badge" hidden></span></span>
+      </span>
+    </button>`).join('');
   AGENTS.forEach(a => paintStatus(a.id));
 }
 
-function renderProfile(agent) {
-  document.getElementById('profilePanel').style.display = 'flex';
-  const badges = (agent.badges || []).map((b, i) => `<span class="badge ${agent.badgeClasses[i] || 'badge-senior'}">${esc(b)}</span>`).join('');
-  const collabs = (agent.collabs || []).filter(agentOf).map(id => `<span class="collab-tag" onclick="selectAgent('${id}')">${esc(nameOf(id))}</span>`).join('');
-  document.getElementById('profileContent').innerHTML = `
-    <div class="profile-header">
-      ${getAvatar(agent, 'lg')}
-      <div class="profile-name">${esc(agent.name)}</div>
-      <div class="profile-title">${esc(agent.role)}</div>
-      <div class="profile-dept">${esc(agent.dept)}</div>
-      <div class="profile-badges">${badges}</div>
-    </div>
-    <div class="profile-bio">${esc(agent.bio)}</div>
-    <div class="profile-section"><h4>Compétences</h4><ul>${agent.skills.map(s => `<li>${esc(s)}</li>`).join('')}</ul></div>
-    <div class="profile-section"><h4>Voix</h4>${voiceControls(agent.id)}</div>
-    <div class="profile-section"><h4>Collabore avec</h4><div class="collab-tags">${collabs}</div></div>`;
+const busyText = id => (working[id] > (drawing[id] || 0) ? 'écrit…' : 'dessine…');
+
+// Sous le nom : ce que fait l'agent, sinon le dernier message, sinon son métier.
+function previewOf(id) {
+  const status = statusOf(id), last = (chats[id] || []).findLast(m => !m.hidden);
+  if (status === 'working') return { text: busyText(id), look: 'busy', last };
+  if (status === 'needs-approval') return { text: 'Attend votre accord', look: 'urgent', last };
+  if (!last) return { text: agentOf(id).role };
+  if (last.meeting) return { text: `Réunion avec ${nameList(last.meeting.ids)}`, last };
+  if (last.sent) return { text: `Envoyé à ${nameOf(last.sent.to)}`, last };
+  const who = last.from === BOSS ? 'Vous : ' : last.from && last.from !== id ? `${nameOf(last.from)} : ` : '';
+  return { text: last.info || last.error || who + excerpt(last.text || last.approval || '', 80), last };
 }
 
-function renderHeader(agent) {
-  const sonnet = AGENT_MODELS[agent.id] === SONNET;
-  document.getElementById('chatHeader').innerHTML = `
-    ${getAvatar(agent, 'md')}
-    <div class="chat-header-info">
-      <h3>${esc(agent.name)} <span class="tier ${sonnet ? 'tier-sonnet' : 'tier-haiku'}">${sonnet ? '⚡ Sonnet' : '💬 Haiku'}</span></h3>
-      <span>${esc(agent.role)}</span>
-    </div>
-    <div class="chat-actions">
-      <button class="chat-action-btn call" onclick="startRoom(['${agent.id}'])" aria-label="Appeler">📞 <span>Appeler</span></button>
-      <button class="chat-action-btn" onclick="assignTask()" aria-label="Assigner une tâche">📋 <span>Assigner tâche</span></button>
-      <button class="chat-action-btn" onclick="newTopic()" aria-label="Nouveau sujet">✨ <span>Nouveau sujet</span></button>
-    </div>`;
+function shortDate(m) {
+  const day = dayOf(m);
+  return day === "Aujourd'hui" ? m.time : day === 'Hier' ? day : dateOf(m).toLocaleDateString('fr-FR', { day: '2-digit', month: '2-digit' });
 }
+
+// Laïla reste en haut, puis les conversations les plus récentes, puis le reste de l'équipe.
+function sortRows() {
+  const last = id => id === 'laila' ? '~' : (chats[id] || []).findLast(m => !m.hidden)?.key || '';
+  const ids = AGENTS.map(a => a.id).sort((a, b) => (last(a) === last(b) ? 0 : last(a) < last(b) ? 1 : -1));
+  const box = document.getElementById('deptList');
+  if (ids.some((id, i) => box.children[i]?.dataset.id !== id)) box.append(...ids.map(id => box.querySelector(`[data-id="${id}"]`)));
+}
+
+// Un point s'allume sur la touche d'un département où quelqu'un attend le patron.
+function paintKeys() {
+  for (const key of document.querySelectorAll('.key')) {
+    const waiting = AGENTS.filter(a => (!key.dataset.key || a.dept === key.dataset.key) && (unread[a.id] > 0 || waitsForApproval(a.id)));
+    key.querySelector('i').hidden = !waiting.length;
+    key.setAttribute('aria-pressed', key.dataset.key === deptFilter);
+  }
+}
+
+function filterRows() {
+  const q = plain(searchBar.value.trim());
+  for (const row of document.querySelectorAll('.agent-item')) {
+    const a = agentOf(row.dataset.id);
+    row.hidden = q ? !plain([a.name, a.role, a.dept, ...(a.skills || [])].join(' ')).includes(q) : Boolean(deptFilter) && a.dept !== deptFilter;
+  }
+  const bar = document.getElementById('deptBar'), team = AGENTS.filter(a => a.dept === deptFilter);
+  bar.hidden = !deptFilter || Boolean(q);
+  bar.innerHTML = `<strong>${esc(deptFilter)}</strong>${team.length > 1 ? '<button type="button" data-meet>Les réunir</button>' : ''}`;
+}
+
+const searchBar = document.getElementById('searchBar');
+searchBar.addEventListener('input', filterRows);
+document.getElementById('keys').addEventListener('click', e => {
+  const key = e.target.closest('.key');
+  if (!key) return;
+  deptFilter = key.dataset.key;
+  searchBar.value = '';
+  filterRows();
+  paintKeys();
+  document.getElementById('deptList').scrollTop = 0;
+});
+document.getElementById('deptBar').addEventListener('click', e => { if (e.target.closest('[data-meet]')) startRoom(AGENTS.filter(a => a.dept === deptFilter).map(a => a.id)); });
+document.getElementById('deptList').addEventListener('click', e => {
+  const row = e.target.closest('.agent-item');
+  if (!row) return;
+  selectAgent(row.dataset.id);
+  if (!PHONE && !isNarrow()) chatInput.focus();
+});
+
+// === LA CONVERSATION : en-tête, menu, profil ===
+function renderHeader(agent) {
+  document.getElementById('chatHeader').innerHTML = `
+    <button type="button" class="icon back" data-do="back" aria-label="Retour à la liste">${svg(GLYPHS.back)}</button>
+    <button type="button" class="who" data-do="profile" aria-label="Voir le profil de ${esc(agent.name)}">${getAvatar(agent, 'md')}<span class="chat-header-info"><h3>${esc(agent.name)}</h3><span id="headerState"></span></span></button>
+    <div class="chat-actions">
+      <button type="button" class="chat-action-btn call" data-do="call" aria-label="Appeler ${esc(agent.name)}">${svg(GLYPHS.phone)}<span>Appeler</span></button>
+      <button type="button" class="icon" data-do="menu" aria-haspopup="true" aria-expanded="false" aria-label="Autres actions">${svg(GLYPHS.more)}</button>
+      <div class="menu" id="chatMenu" hidden>
+        <button type="button" data-do="profile">Voir le profil</button>
+        <button type="button" data-do="task">Assigner une tâche</button>
+        <button type="button" data-do="topic">Nouveau sujet</button>
+      </div>
+    </div>`;
+  paintHeaderState();
+}
+
+function paintHeaderState() {
+  const el = document.getElementById('headerState'), status = statusOf(currentAgent.id);
+  if (!el) return;
+  el.textContent = { working: busyText(currentAgent.id), 'needs-approval': 'attend votre accord' }[status] || currentAgent.role;
+  el.className = { working: 'busy', 'needs-approval': 'urgent' }[status] || '';
+}
+
+function toggleMenu(open) {
+  const menu = document.getElementById('chatMenu');
+  if (!menu) return;
+  menu.hidden = !open;
+  document.querySelector('[data-do="menu"]').setAttribute('aria-expanded', open);
+}
+
+const CHAT_ACTIONS = {
+  back: goBack,
+  call: () => startRoom([currentAgent.id]),
+  menu: () => toggleMenu(document.getElementById('chatMenu').hidden),
+  profile: () => (document.getElementById('profilePanel').hidden ? showProfile() : closeProfile()),
+  task: assignTask,
+  topic: newTopic
+};
+document.getElementById('chatHeader').addEventListener('click', e => {
+  const what = e.target.closest('[data-do]')?.dataset.do;
+  if (!what) return;
+  if (what !== 'menu') toggleMenu(false);
+  CHAT_ACTIONS[what]();
+});
+document.addEventListener('click', e => { if (!e.target.closest('.chat-actions')) toggleMenu(false); });
+
+function renderProfile(agent) {
+  const panel = document.getElementById('profilePanel');
+  const collabs = (agent.collabs || []).map(agentOf).filter(Boolean).map(a => `<button type="button" data-open="${a.id}">${getAvatar(a)}<span>${esc(a.name)}</span></button>`).join('');
+  panel.innerHTML = `
+    <header><h2>Profil</h2><button type="button" class="close" data-close aria-label="Fermer le profil">${svg(GLYPHS.close)}</button></header>
+    <div class="profile-top">${getAvatar(agent, 'lg')}<h3>${esc(agent.name)}</h3><p>${esc(agent.role)}</p><p class="soft">${esc([agent.dept, ...(agent.badges || [])].join(', '))}</p></div>
+    <p class="bio">${esc(agent.bio)}</p>
+    <h4>Compétences</h4><ul class="tags">${agent.skills.map(x => `<li>${esc(x)}</li>`).join('')}</ul>
+    <h4>Sa voix au téléphone</h4>${voiceControls(agent.id)}
+    <h4>Travaille avec</h4><div class="mates">${collabs}</div>
+    <p class="soft">${AGENT_MODELS[agent.id] === SONNET ? 'Modèle Sonnet, pour les tâches difficiles.' : 'Modèle Haiku, rapide.'}</p>`;
+}
+
+function showProfile() {
+  const panel = document.getElementById('profilePanel');
+  renderProfile(currentAgent);
+  panel.hidden = false;
+  panel.scrollTop = 0;
+  if (isNarrow()) openLayer(hideProfile);
+}
+const hideProfile = () => { document.getElementById('profilePanel').hidden = true; };
+const closeProfile = () => (isNarrow() ? goBack() : hideProfile());
+document.getElementById('profilePanel').addEventListener('click', e => {
+  const mate = e.target.closest('[data-open]');
+  if (mate) { if (isNarrow()) { hideProfile(); freeLayer(); } selectAgent(mate.dataset.open); }
+  else if (e.target.closest('[data-close]')) closeProfile();
+});
 
 function renderSentLine(m) {
   const { to, state, reply } = m.sent, who = `<strong>${esc(nameOf(to))}</strong>`;
@@ -685,10 +942,10 @@ function renderMessage(id, m) {
   if (m.from === id) {
     const label = m.to && m.to !== BOSS ? `<span class="who">Réponse à ${esc(nameOf(m.to))}</span>` : '';
     const approval = !m.approval ? '' : `<div class="approval${m.approvalDone ? ' done' : ''}">
-      <strong>${m.approvalDone ? 'Accord demandé' : '🔴 Attend votre accord'}</strong><span>${esc(m.approval)}</span>
-      ${m.approvalDone ? '' : '<div><button type="button" data-answer="Oui, c\'est d\'accord, allez-y.">✅ D\'accord</button><button type="button" data-answer="Non, ne faites pas ça.">❌ Non</button></div>'}</div>`;
-    const change = m.change ? renderChange(id, m) : '';
-    const invite = !m.invite ? '' : `<button type="button" class="invite" data-invite="${m.key}"><strong>${m.invite.ids.length > 1 ? '👥 Démarrer la réunion' : `📞 Appeler ${esc(nameOf(m.invite.ids[0]))}`}</strong><span>${esc([m.invite.ids.length > 1 && nameList(m.invite.ids), m.invite.topic].filter(Boolean).join(' · '))}</span></button>`;
+      <strong>${m.approvalDone ? 'Accord demandé' : 'Attend votre accord'}</strong><span>${esc(m.approval)}</span>
+      ${m.approvalDone ? '' : '<div><button type="button" data-answer="Oui, c\'est d\'accord, allez-y.">D\'accord</button><button type="button" data-answer="Non, ne faites pas ça.">Non</button></div>'}</div>`;
+    const change = (m.change ? renderChange(id, m) : '') + (m.mockup ? renderMockup(id, m) : '');
+    const invite = !m.invite ? '' : `<button type="button" class="invite" data-invite="${m.key}"><strong>${m.invite.ids.length > 1 ? 'Démarrer la réunion' : `Appeler ${esc(nameOf(m.invite.ids[0]))}`}</strong><span>${esc([m.invite.ids.length > 1 && nameList(m.invite.ids), m.invite.topic].filter(Boolean).join(' · '))}</span></button>`;
     return `<div class="msg agent${fresh}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${change}${invite}${time}</div>`;
   }
   if (m.from === BOSS) return `<div class="msg user${fresh}"><div class="txt">${formatText(m.text)}</div>${time}</div>`;
@@ -698,33 +955,57 @@ function renderMessage(id, m) {
 
 const visible = {}; // messages affichés par conversation, quand on remonte plus loin que la première page
 
+// Ne redessine que ce qui a changé : une maquette ouverte ou un texte sélectionné reste en place.
+let painted = { id: '', parts: [] }; // ce qui est à l'écran, un élément par morceau
+function paintChat(box, id, parts) {
+  const old = painted.id === id && box.children.length === painted.parts.length ? painted.parts : [];
+  if (!old.length) box.replaceChildren();
+  const same = (a, b) => a === b || a?.replace(' fresh', '') === b?.replace(' fresh', '');
+  let start = 0, end = 0;
+  while (start < Math.min(old.length, parts.length) && same(old[start], parts[start])) start++;
+  while (end < Math.min(old.length, parts.length) - start && same(old.at(-1 - end), parts.at(-1 - end))) end++;
+  const nodes = [...box.children], mould = document.createElement('template');
+  mould.innerHTML = parts.slice(start, parts.length - end).join('');
+  nodes.slice(start, old.length - end).forEach(node => node.remove());
+  box.insertBefore(mould.content, nodes[old.length - end] || null);
+  painted = { id, parts };
+}
+
 // Redessine la conversation, uniquement si c'est bien celle qui est à l'écran.
 function refreshChat(id) {
   if (currentAgent?.id !== id) return;
   const box = document.getElementById('chatMessages');
   const atBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
-  const typing = working[id] > 0
-    ? `<div class="msg agent typing"><i></i><i></i><i></i><span>${esc(nameOf(id))} travaille</span></div>` : '';
+  const typing = working[id] > (drawing[id] || 0) ? `<div class="msg agent typing" aria-label="${esc(nameOf(id))} écrit"><i></i><i></i><i></i></div>` : '';
   const list = chats[id] || [], hidden = Math.max(0, list.length - (visible[id] || PAGE));
   const top = hidden ? `<button type="button" class="msg system link" data-older>⬆️ Voir les messages précédents (${hidden})</button>`
     : `<div class="msg agent"><div class="txt">${esc(greeting(agentOf(id)))}</div></div>`;
   let day = '';
-  box.innerHTML = top + list.slice(hidden).map(m => {
+  paintChat(box, id, [top, ...list.slice(hidden).flatMap(m => {
     const html = renderMessage(id, m), title = html && dayOf(m) !== day ? `<div class="day">${day = dayOf(m)}</div>` : '';
-    return title + html;
-  }).join('') + typing;
+    return [title, html];
+  }), typing].filter(Boolean));
+  showMockups(box);
   if (atBottom) box.scrollTop = box.scrollHeight;
+}
+
+function keepDraft() {
+  if (currentAgent) drafts[currentAgent.id] = chatInput.value;
 }
 
 function selectAgent(id) {
   const agent = agentOf(id);
   if (!agent) return;
-  if (currentAgent) drafts[currentAgent.id] = chatInput.value;
+  keepDraft();
   currentAgent = agent;
   document.querySelectorAll('.agent-item').forEach(el => el.classList.toggle('active', el.dataset.id === id));
-  document.getElementById('welcomeScreen').style.display = 'none';
-  document.getElementById('chatArea').style.display = 'flex';
-  renderProfile(agent);
+  document.getElementById('welcomeScreen').hidden = true;
+  document.getElementById('chatArea').hidden = false;
+  if (isNarrow() && !document.body.classList.contains('in-chat')) { // sur téléphone, la conversation prend tout l'écran
+    document.body.classList.add('in-chat');
+    openLayer(closeChat);
+  }
+  if (!document.getElementById('profilePanel').hidden) renderProfile(agent);
   renderHeader(agent);
   refreshChat(id);
   const box = document.getElementById('chatMessages');
@@ -734,6 +1015,16 @@ function selectAgent(id) {
   markRead(id);
   document.querySelectorAll(`.toast[data-id="${id}"]`).forEach(t => t.remove());
 }
+
+// Retour à la liste, sur téléphone.
+function closeChat() {
+  keepDraft();
+  stopDictation();
+  currentAgent = null;
+  document.body.classList.remove('in-chat');
+  document.querySelectorAll('.agent-item.active').forEach(el => el.classList.remove('active'));
+}
+narrow.addEventListener('change', e => { if (!e.matches && !currentAgent) selectAgent('laila'); });
 
 document.getElementById('chatMessages').addEventListener('click', e => {
   const el = e.target.closest('[data-open],[data-retry],[data-answer],[data-invite],[data-older],[data-unfold]');
@@ -761,9 +1052,9 @@ document.getElementById('chatMessages').addEventListener('click', e => {
 });
 
 function assignTask() {
-  const agent = currentAgent;
-  const text = agent && prompt(`Assigner une tâche à ${agent.name} :`);
-  if (text && text.trim()) bossSays(agent.id, `Nouvelle tâche : ${text.trim()}`);
+  chatInput.value = `Nouvelle tâche : ${chatInput.value}`;
+  resizeInput();
+  chatInput.focus();
 }
 
 // L'agent repart sur une page blanche, mais rien n'est effacé : l'ancienne discussion reste au-dessus.
@@ -778,7 +1069,8 @@ const drafts = {}; // texte commencé, gardé quand on change de conversation
 
 function resizeInput() {
   chatInput.style.height = 'auto';
-  chatInput.style.height = Math.min(chatInput.scrollHeight, 120) + 'px';
+  chatInput.style.height = Math.min(chatInput.scrollHeight, 140) + 'px';
+  document.querySelector('.composer').classList.toggle('has-text', Boolean(chatInput.value.trim()));
 }
 
 function sendMessage() {
@@ -793,18 +1085,12 @@ function sendMessage() {
 }
 
 chatInput.addEventListener('keydown', e => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); sendMessage(); }
+  // Au téléphone, la touche Entrée va à la ligne, comme dans les messageries.
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !PHONE) { e.preventDefault(); sendMessage(); }
 });
 chatInput.addEventListener('input', resizeInput);
 document.getElementById('sendBtn').addEventListener('click', sendMessage);
-
-document.getElementById('searchBar').addEventListener('input', e => {
-  const q = plain(e.target.value);
-  document.querySelectorAll('.agent-item').forEach(el => {
-    const a = agentOf(el.dataset.id);
-    el.style.display = !q || plain([a.name, a.role, a.dept, ...(a.skills || [])].join(' ')).includes(q) ? '' : 'none';
-  });
-});
+document.getElementById('sendBtn').addEventListener('pointerdown', e => e.preventDefault()); // le clavier du téléphone reste ouvert
 
 const micBtn = document.getElementById('micBtn');
 const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -822,7 +1108,7 @@ function stopDictation() {
 function startDictation() {
   const r = new Recognition();
   const before = chatInput.value ? chatInput.value.trimEnd() + ' ' : '';
-  r.continuous = true;
+  r.continuous = !PHONE; // en continu, les téléphones répètent les mots
   r.interimResults = true;
   r.lang = 'fr-FR';
   r.onresult = event => {
@@ -843,13 +1129,19 @@ function startDictation() {
 if (Recognition) micBtn.addEventListener('click', () => (recognition ? stopDictation() : startDictation()));
 else micBtn.style.display = 'none';
 
+// Sur iPhone, le clavier recouvre la page au lieu de la réduire : on suit la hauteur vraiment visible.
+window.visualViewport?.addEventListener('resize', () => document.documentElement.style.setProperty('--h', `${visualViewport.height}px`));
+
 document.addEventListener('visibilitychange', () => { if (!document.hidden && currentAgent) markRead(currentAgent.id); });
 
 document.getElementById('version').textContent = VERSION;
 async function start() {
-  await loadMemory();
+  await Promise.all([openSync(), loadMemory()]);
+  closeUnfinished();
   renderSidebar();
-  selectAgent('laila');
+  if (!isNarrow()) selectAgent('laila'); // sur téléphone, on ouvre sur la liste
+  document.body.classList.add('ready');
   startCode();
+  startSync();
 }
-window.addEventListener('DOMContentLoaded', start); // changes.js et room.js sont chargés juste après ce fichier
+window.addEventListener('DOMContentLoaded', start); // les autres fichiers sont chargés juste après celui-ci

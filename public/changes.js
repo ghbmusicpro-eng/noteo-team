@@ -151,12 +151,12 @@ function renderChange(id, m) {
   const c = m.change, open = c.state === 'ouvert';
   const button = (action, label, look = '') => `<button type="button" class="${look}" data-change="${action}" data-of="${id}" data-key="${m.key}"${c.busy ? ' disabled' : ''}>${label}</button>`;
   const buttons = [
-    open && c.preview === 'prete' && c.link && `<a class="see" href="${esc(c.link)}" target="_blank" rel="noopener">👁 Voir la version test</a>`,
-    open && c.preview === 'prete' && button('valider', '✅ Valider', 'yes'),
-    open && c.preview === 'ratee' && button('corriger', `🔧 Demander à ${esc(nameOf(id))} de corriger`, 'yes'),
-    open && c.preview === 'perdue' && button('verifier', '🔄 Vérifier encore'),
-    open && button('refuser', '❌ Refuser'),
-    c.state === 'valide' && button('annuler', '↩️ Revenir en arrière')
+    open && c.preview === 'prete' && c.link && `<a class="see" href="${esc(c.link)}" target="_blank" rel="noopener">Voir la version test</a>`,
+    open && c.preview === 'prete' && button('valider', 'Valider', 'yes'),
+    open && c.preview === 'ratee' && button('corriger', `Demander à ${esc(nameOf(id))} de corriger`, 'yes'),
+    open && c.preview === 'perdue' && button('verifier', 'Vérifier encore'),
+    open && button('refuser', 'Refuser'),
+    c.state === 'valide' && button('annuler', 'Revenir en arrière')
   ].filter(Boolean).join('');
   return `<div class="change ${open ? c.preview : c.state}">
     <strong>${esc(c.title)}</strong>
@@ -170,7 +170,7 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-change]');
   if (!b) return;
   const id = b.dataset.of, m = chats[id].find(x => x.key === b.dataset.key);
-  if (b.dataset.change === 'corriger') { byId('codeBox').close(); selectAgent(id); bossSays(id, `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
+  if (b.dataset.change === 'corriger') { if (byId('codeBox').open) { byId('codeBox').close(); freeLayer(); } selectAgent(id); bossSays(id, `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
   else if (b.dataset.change === 'verifier') { m.change.preview = 'attente'; m.change.since = Date.now(); changed(id, m); watchChange(id, m); }
   else decideChange(id, m, b.dataset.change);
 });
@@ -196,8 +196,8 @@ function paintCodeBox() {
       <li>Ouvrez ${link(`${VERCEL_PAGE}/deployments`, 'la liste des déploiements')}. Sur le premier de la liste, cliquez sur <b>⋯</b> puis <b>Redeploy</b>, et rechargez cette page.</li>
     </ol>`;
   byId('codeBody').innerHTML = (code.missing.length ? guide : '<p class="hint good">Vos agents peuvent modifier le code de Noteo. Chaque changement passe par une version test, et rien ne bouge dans le vrai code sans votre accord.</p>')
-    + (all.length ? all.map(({ id, m }) => `<div class="change-row">${getAvatar(agentOf(id), 'sm')}<div><span class="hint">${esc(nameOf(id))}, ${esc(dayOf(m).toLowerCase())} à ${esc(m.time)}</span>${renderChange(id, m)}</div></div>`).join('') : '<p class="none">Aucun changement pour le moment.</p>');
+    + (all.length ? all.map(({ id, m }) => `<div class="change-row">${getAvatar(agentOf(id))}<div><span class="hint">${esc(nameOf(id))}, ${esc(dayOf(m).toLowerCase())} à ${esc(m.time)}</span>${renderChange(id, m)}</div></div>`).join('') : '<p class="none">Aucun changement pour le moment.</p>');
 }
 
-byId('codeBtn').addEventListener('click', () => { paintCodeBox(); byId('codeBox').showModal(); });
-byId('codeClose').addEventListener('click', () => byId('codeBox').close());
+byId('codeBtn').addEventListener('click', () => { paintCodeBox(); openBox('codeBox'); });
+byId('codeClose').addEventListener('click', goBack);

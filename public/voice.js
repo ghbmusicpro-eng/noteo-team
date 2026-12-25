@@ -32,6 +32,9 @@ const IS_EDGE = /\bEdg\//.test(navigator.userAgent);
 const noAccents = s => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
 // === CHOIX DES VOIX ===
+// Sur téléphone, écouter et parler en même temps ne marche pas : le micro attend que l'agent ait fini.
+const PHONE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (/Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+
 const isNatural = v => /natural/i.test(v.name);
 const isMan = v => /remy|henri|gerard|fabrice|antoine|\bjean\b|thierry|\bpaul\b|claude|thomas|nicolas|jacques|francais [35] /.test(noAccents(v.name) + ' ');
 const quality = v => (isNatural(v) ? 2 : /google/i.test(v.name) ? 1 : 0);
@@ -130,6 +133,14 @@ function speakLive(id, { onSay = () => {}, silent = () => false } = {}) {
   return { done: talk(), feed(now, end) { text = now; over = over || Boolean(end); if (run === speechRun) wake(); } };
 }
 
+// Un téléphone ne laisse parler une page que si le premier son part d'un geste : on en joue un, muet, au moment du clic.
+function unlockVoice() {
+  if (!synth) return;
+  const silent = new SpeechSynthesisUtterance(' ');
+  silent.volume = 0;
+  synth.speak(silent);
+}
+
 // Dit un texte déjà complet.
 function sayAloud(id, text) {
   const line = speakLive(id);
@@ -208,7 +219,7 @@ function startEar(me) {
   const r = me.r = new Listener(), started = Date.now();
   let problem = '';
   r.lang = 'fr-FR';
-  r.continuous = true;
+  r.continuous = !PHONE; // en continu, les téléphones répètent les mots
   r.interimResults = true;
   r.onresult = event => {
     const list = Array.from(event.results);
@@ -237,7 +248,7 @@ let meter = null, voiceAt = 0;
 const talkingNow = () => Date.now() - voiceAt < 350;
 
 async function openMeter() {
-  if (meter || /Android|iPhone|iPad/.test(navigator.userAgent)) return; // un téléphone ne prête son micro qu'une fois
+  if (meter || PHONE) return; // un téléphone ne prête son micro qu'une fois
   const me = meter = {};
   try {
     me.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -298,7 +309,7 @@ function voiceControls(id) {
   return `<div class="voice" data-voice="${id}">
     <div class="voice-top">
       <select aria-label="Voix de ${name}"${list.length ? '' : ' disabled'}>${list.length ? group('Femmes', false) + group('Hommes', true) : '<option>Aucune voix française ici</option>'}</select>
-      <button type="button" class="voice-play">▶ Écouter</button>
+      <button type="button" class="voice-play">Écouter</button>
     </div>
     <div class="voice-sliders">
       <label>Vitesse <input type="range" data-set="rate" min="0.75" max="1.35" step="0.01" value="${rate}"></label>
@@ -311,16 +322,16 @@ async function tryVoice(id) {
   const buttons = () => document.querySelectorAll(`[data-voice="${id}"] .voice-play`);
   const run = sayAloud(id, greeting(AGENTS.find(a => a.id === id)));
   const mine = speechRun;
-  document.querySelectorAll('.voice-play').forEach(b => { b.textContent = '▶ Écouter'; });
-  buttons().forEach(b => { b.textContent = '■ Arrêter'; });
+  document.querySelectorAll('.voice-play').forEach(b => { b.textContent = 'Écouter'; });
+  buttons().forEach(b => { b.textContent = 'Arrêter'; });
   await run;
-  if (mine === speechRun) buttons().forEach(b => { b.textContent = '▶ Écouter'; });
+  if (mine === speechRun) buttons().forEach(b => { b.textContent = 'Écouter'; });
 }
 
 document.addEventListener('click', e => {
   const button = e.target.closest('.voice-play');
   if (!button) return;
-  if (button.textContent.includes('Arrêter')) { stopSpeaking(); button.textContent = '▶ Écouter'; }
+  if (button.textContent.includes('Arrêter')) { stopSpeaking(); button.textContent = 'Écouter'; }
   else tryVoice(button.closest('[data-voice]').dataset.voice);
 });
 document.addEventListener('change', e => {
