@@ -1,5 +1,5 @@
 // Relais entre le site et le fournisseur de modèles.
-// Reçoit  : { model, system, messages, think, stream }
+// Reçoit  : { model, system, messages, think, stream, long }  long : une réponse longue, comme une maquette
 // Renvoie : { reply, model, usage } ou { error, code }.
 // Avec stream, le texte part au fil de l'eau : data: { t: "morceau" } puis data: { done: true }.
 import { allowed } from './code.js';
@@ -8,8 +8,12 @@ import { allowed } from './code.js';
 const FALLBACKS = {
   'claude-opus-5-5': ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'],
   'claude-sonnet-5-5': ['claude-sonnet-5-5', 'claude-sonnet-5', 'claude-haiku-5-5'],
-  'claude-haiku-5-5': ['claude-haiku-5-5', 'claude-haiku-4-5', 'claude-sonnet-5-5']
+  'claude-haiku-5-5': ['claude-haiku-5-5', 'claude-haiku-4-5', 'claude-sonnet-5-5'],
+  // Modèles légers, essayés au téléphone (voir « course » dans logic.js). Pas de relais : la page en interroge un autre.
+  'gemini-3.8-flash': ['gemini-3.8-flash'],
+  'gpt-6-luna': ['gpt-6-luna']
 };
+const isClaude = name => name.startsWith('claude-');
 
 // Ces modèles réfléchissent avant d'écrire. Pour discuter, on coupe cette étape : c'est bien plus rapide.
 // La valeur à envoyer n'est pas la même selon le modèle.
@@ -19,13 +23,14 @@ const NO_THINKING = {
 };
 
 const ATTEMPT_MS = 110000;       // discuter
-const ATTEMPT_THINK_MS = 230000; // écrire du code
+const ATTEMPT_LONG_MS = 230000;  // écrire du code ou une maquette
 const TOTAL_MS = 285000;         // Vercel coupe à 300 secondes
 
 // Réglages à essayer, du plus économique au plus simple. Si le fournisseur en refuse un, on passe au suivant.
 // Le cache évite de repayer les consignes de l'agent à chaque message.
 const goodVariant = {};
 function variantsFor(name, system, think) {
+  if (!isClaude(name)) return [{ system, reasoning_effort: 'none' }, { system, reasoning_effort: 'low' }, { system }];
   const cached = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
   const thinking = !think && NO_THINKING[name] ? { thinking: NO_THINKING[name] } : {};
   return [{ system: cached, ...thinking }, { system, ...thinking }, { system }];
@@ -64,9 +69,10 @@ async function readStream(res, onText) {
       const line = buffer.slice(0, end).split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5)).join('');
       let event;
       try { event = JSON.parse(line); } catch { continue; }
-      if (event.type === 'content_block_delta' && event.delta?.type === 'text_delta') {
-        out.reply += event.delta.text;
-        onText(event.delta.text);
+      const text = event.type === 'content_block_delta' && event.delta?.type === 'text_delta' ? event.delta.text : event.choices?.[0]?.delta?.content;
+      if (text) {
+        out.reply += text;
+        onText(text);
       } else if (event.type === 'message_start') out.usage = event.message?.usage;
       else if (event.type === 'message_delta') out.cut = event.delta?.stop_reason === 'max_tokens';
       else if (event.type === 'error') { out.status = 529; out.error = event.error?.message || 'flux interrompu'; }
@@ -78,7 +84,12 @@ async function readStream(res, onText) {
 let canStream = true; // devient faux si le fournisseur répond bien, mais pas au fil de l'eau
 
 async function callOnce(baseUrl, apiKey, body, ms, onText, flow) {
-  const res = await fetch(`${baseUrl}/v1/messages`, {
+  const claude = isClaude(body.model);
+  if (!claude) { // les autres modèles parlent le format d'OpenAI
+    const { system, messages, max_tokens, ...rest } = body;
+    body = { ...rest, max_completion_tokens: max_tokens, messages: [{ role: 'system', content: system }, ...messages] };
+  }
+  const res = await fetch(baseUrl + (claude ? '/v1/messages' : '/v1/chat/completions'), {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
     body: JSON.stringify(flow ? { ...body, stream: true } : body),
@@ -89,13 +100,14 @@ async function callOnce(baseUrl, apiKey, body, ms, onText, flow) {
   let data = null;
   try { data = JSON.parse(raw); } catch { /* réponse non JSON : traitée comme une erreur plus bas */ }
   // La réponse peut commencer par un bloc de réflexion : on garde tous les blocs de texte, pas le premier bloc.
-  const reply = (data?.content || []).filter(b => b.type === 'text').map(b => b.text).join('').trim();
+  const reply = (data?.choices?.[0]?.message?.content || (data?.content || []).filter(b => b.type === 'text').map(b => b.text).join('')).trim();
   if (onText && res.ok && reply) onText(reply); // réponse arrivée d'un bloc
   const error = data?.error?.message || (res.ok ? `réponse vide (${data?.stop_reason || 'sans raison'})` : raw.slice(0, 300));
   return { status: res.status, reply, error, usage: data?.usage, cut: data?.stop_reason === 'max_tokens' };
 }
 
 export default async function handler(req, res) {
+  if (req.method === 'GET') return res.status(204).end(); // au début d'un appel, la page réveille la fonction
   if (req.method !== 'POST') return res.status(405).json({ error: 'POST only', code: 'modele' });
   if (!allowed(req)) return res.status(401).json({ error: 'mot de passe incorrect', code: 'acces' });
 
@@ -103,7 +115,7 @@ export default async function handler(req, res) {
   if (!apiKey) return res.status(500).json({ error: 'Clé API absente sur Vercel', code: 'cle' });
   const baseUrl = process.env.API_BASE_URL || 'https://api.anthropic.com';
 
-  const { model, system, messages, think, stream } = req.body || {};
+  const { model, system, messages, think, stream, long } = req.body || {}, big = think || long;
   const clean = cleanMessages(Array.isArray(messages) ? messages : []);
   if (!clean.length || clean[clean.length - 1].role !== 'user') {
     return res.status(400).json({ error: 'Aucun message à traiter', code: 'modele' });
@@ -131,13 +143,14 @@ export default async function handler(req, res) {
       const flow = Boolean(stream) && canStream && !mute;
       try {
         last = await callOnce(baseUrl, apiKey, {
-          model: name, max_tokens: think ? 16000 : stream ? 1200 : 4000, messages: clean, ...variants[i]
-        }, Math.min(think ? ATTEMPT_THINK_MS : ATTEMPT_MS, left), onText, flow);
+          model: name, max_tokens: big ? 16000 : stream ? 1200 : 4000, messages: clean, ...variants[i]
+        }, Math.min(big ? ATTEMPT_LONG_MS : ATTEMPT_MS, left), onText, flow);
       } catch (e) {
         last = { status: 504, error: `${name} : ${e.message}` };
         if (open) return finish({ error: last.error, code: 'surcharge' });
         break;
       }
+      if (open && refused) goodVariant[key] = i;
       if (flow && !open && last.status === 200) mute = true;
       if (open && mute) canStream = false;
       // Une fois le premier mot envoyé, on ne peut plus changer de modèle : on termine avec ce qu'on a.
