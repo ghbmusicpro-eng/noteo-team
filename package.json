@@ -5,5 +5,9 @@
   "scripts": {
     "dev": "vercel dev",
     "build": "echo 'No build step needed'"
+  },
+  "dependencies": {
+    "@vercel/blob": "3.0.1",
+    "@vercel/functions": "4.0.8"
   }
 }
