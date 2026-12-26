@@ -75,7 +75,7 @@ function onePerPath(files) {
   return [...seen.values()];
 }
 // Un changement écrit en plusieurs fois, entre deux lectures : tout part ensemble.
-const joinChanges = (a, b) => (!a || !b ? a || b : { title: b.title, files: onePerPath([...a.files, ...b.files]), closed: a.closed && b.closed });
+const joinChanges = (a, b) => (!a || !b ? a || b : { title: b.title || a.title, files: onePerPath([...a.files, ...b.files]), closed: a.closed && b.closed });
 
 function parseChange(attrs, body, closed) {
   const files = [...body.replace(/<fichier\b([^>]*?)\/>/gi, '<fichier$1></fichier>').matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
@@ -84,7 +84,7 @@ function parseChange(attrs, body, closed) {
     if (whole) return { path, content: `${inner(whole[1])}\n` };
     return { path, edits: [...text.matchAll(/<avant>([\s\S]*?)<\/avant>\s*<apr[eè]s>([\s\S]*?)<\/apr[eè]s>/gi)].map(([, before, after]) => ({ before: inner(before), after: inner(after) })) };
   });
-  return { title: readAttr(attrs, 'titre') || 'Changement', files: onePerPath(files), closed };
+  return { title: readAttr(attrs, 'titre'), files: onePerPath(files), closed };
 }
 
 const openChange = id => (chats[id] || []).findLast(m => m.change?.state === 'ouvert');
@@ -107,6 +107,7 @@ async function codeErrors(files, version) {
 // Applique le changement. Renvoie { change }, ou { error, fixable } si l'agent peut corriger. broken : le changement est bon à garder, il manque quelque chose.
 // last : dernier essai. Le changement part même avec une erreur, et le patron la voit.
 async function sendChange(id, { title, files, closed }, last) {
+  title ||= 'Changement';
   if (!closed) return { error: 'ta balise <modifier> est coupée, elle n\'a pas de fin. Fais un changement plus petit', fixable: true };
   if (!files.length || files.some(f => !f.path || (f.edits && !f.edits.length))) return { error: 'il manque un <fichier chemin="…">, ou ses parties <avant> et <apres>', fixable: true };
   const before = openChange(id);
