@@ -2,7 +2,9 @@
   "version": 2,
   "regions": ["fra1"],
   "builds": [
-    { "src": "api/**/*.js", "use": "@vercel/node" },
+    { "src": "api/chat.js", "use": "@vercel/node" },
+    { "src": "api/sync.js", "use": "@vercel/node" },
+    { "src": "api/code.js", "use": "@vercel/node", "config": { "includeFiles": ["node_modules/@typescript/typescript-linux-x64/lib/**"] } },
     { "src": "public/**", "use": "@vercel/static" }
   ],
   "routes": [
