@@ -29,7 +29,7 @@ const ATTEMPT_LONG_MS = 280000;  // écrire du code ou une maquette : presque to
 const TOTAL_MS = 285000;         // Vercel coupe à 300 secondes
 
 // Réglages à essayer, du plus économique au plus simple. Si le fournisseur en refuse un, on passe au suivant.
-// Le cache évite de repayer les consignes de l'agent, et les images déjà vues, à chaque message.
+// Le cache évite de repayer les consignes de l'agent, les images déjà vues et le code déjà lu, à chaque message.
 const goodVariant = {};
 function variantsFor(name, system, think, list) {
   if (!isClaude(name)) {
@@ -39,8 +39,7 @@ function variantsFor(name, system, think, list) {
   }
   const cached = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages = forClaude(list);
   const thinking = !think && NO_THINKING[name] ? { thinking: NO_THINKING[name] } : {};
-  const usual = [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
-  return think ? [{ ...usual[0], output_config: { effort: 'medium' } }, ...usual] : usual; // réfléchir à fond prendrait plus de temps que Vercel n'en laisse
+  return [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
 }
 
 // L'API veut une alternance user / assistant qui commence par user.
@@ -64,9 +63,11 @@ function cleanMessages(list) {
 // Chaque fournisseur a son format. Un message sans image ni son reste un simple texte.
 const textOf = pieces => pieces.every(p => p.type === 'text') && pieces.map(p => p.text).join('\n\n');
 function forClaude(list, cache) {
-  const last = cache ? list.findLastIndex(m => m.pieces.some(p => p.type === 'image')) : -1; // on met en cache jusqu'à la dernière image
+  // On met en cache jusqu'à la dernière image, ou jusqu'au dernier long texte, comme des fichiers de code.
+  const last = cache ? list.findLastIndex(m => m.pieces.some(p => p.type === 'image' || p.text?.length > 8000)) : -1;
   return list.map(({ role, pieces }, i) => {
-    const content = textOf(pieces) || pieces.filter(p => p.type !== 'audio').map(p => (p.type === 'text' ? { ...p } : { type: 'image', source: { type: 'base64', media_type: p.kind, data: p.data } }));
+    const plain = i !== last && textOf(pieces);
+    const content = plain || pieces.filter(p => p.type !== 'audio').map(p => (p.type === 'text' ? { ...p } : { type: 'image', source: { type: 'base64', media_type: p.kind, data: p.data } }));
     if (i === last) content.at(-1).cache_control = { type: 'ephemeral' };
     return { role, content };
   });
