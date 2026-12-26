@@ -6,10 +6,10 @@
 //   4. Appel au modèle    8. Saisie, dictée, démarrage
 // Les prompts sont dans prompts.js, l'équipe et les photos dans data.js, les voix dans voice.js,
 // les changements du code de Noteo dans changes.js, les maquettes dans mockups.js, les appels et les réunions dans room.js,
-// la synchro dans sync.js.
+// les fichiers joints dans files.js, la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v10.2';
+const VERSION = 'v11';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -311,7 +311,7 @@ function askFastest(request, { onText, signal }) {
 // Avec live = { onText, signal }, le texte arrive au fil de l'eau : onText reçoit tout ce qui est déjà écrit.
 // Annuler avec la raison « coupe » garde ce qui a été reçu ; toute autre annulation jette la demande.
 function askModel(request, { onText, signal, tries = 2 } = {}) {
-  const body = onText ? { ...request, stream: true } : request;
+  const body = { ...request, messages: fitImages(request.messages), ...(onText && { stream: true }) };
   return withSlot(async () => {
     for (let attempt = 1; ; attempt++) {
       let data = null, text = '';
@@ -374,7 +374,7 @@ function parseTags(raw) {
       const who = readAttr(attrs, '[aà]');
       // Écrire au patron, c'est répondre normalement : on garde le texte.
       if (who && /^(le )?(patron|boss)$/.test(plain(who))) return `\n${message.trim()}\n`;
-      if (who && message.trim()) sends.push({ to: who, message: message.trim(), back: /^oui$/i.test(readAttr(attrs, 'retour')) });
+      if (who && message.trim()) sends.push({ to: who, message: message.trim(), back: /^oui$/i.test(readAttr(attrs, 'retour')), joint: readAttr(attrs, 'joint') });
       return '';
     })
     .replace(/<lire>([\s\S]*?)(?:<\/lire>|$)/gi, (_, list) => {
@@ -441,6 +441,7 @@ async function readFiles(paths, budget, version, reader) {
   let left = budget;
   const parts = await Promise.all(paths.map(async path => {
     try {
+      if (/^joint\//i.test(path)) return await readJoint(path, reader); // un fichier du patron, voir files.js
       const [, whose] = /^maquette(?:\/(\w+))?$/i.exec(path) || []; // « maquette » : la sienne, « maquette/lauren » : celle de Lauren
       if (whose !== undefined || /^maquette$/i.test(path)) {
         const shown = lastMockup(whose ? AGENTS.find(a => a.id === plain(whose) || plain(a.name) === plain(whose))?.id : reader);
@@ -459,7 +460,7 @@ async function readFiles(paths, budget, version, reader) {
     left -= shown.length;
     return `=== ${path}${shown.length < body.length ? ` (début seulement, ${shown.length} caractères sur ${body.length})` : ''} ===\n${shown}`;
   }).join('\n\n');
-  return { text, left, failed: parts.filter(p => p.error).map(p => p.path) };
+  return { text, left, failed: parts.filter(p => p.error).map(p => readName(p.path)), images: parts.flatMap(p => p.images || []) };
 }
 
 // === 6. TOURS DE PAROLE ET ENVOIS ===
@@ -478,8 +479,8 @@ function asApiMessage(id, m, asked) {
   }
   if (m.from === id) return [{ role: 'assistant', content: m.raw || m.text }, ...(m.change ? [{ role: 'user', content: changeNews(m.change) }] : []), ...(m.mockup ? [{ role: 'user', content: mockupNews(m.mockup) }] : [])];
   if (m.job) return { role: 'user', content: `[Système] ${asked ? "Le travail que tu viens de promettre au patron pendant l'appel" : "Un travail promis pendant l'appel, que tu fais à côté"} : ${m.job}\n${asked ? "Fais-le maintenant, pour de vrai. Ta réponse s'affichera" : "Le résultat s'affiche"} dans votre conversation écrite.` };
-  if (m.api) return { role: 'user', content: m.api };
-  if (m.from === BOSS) return { role: 'user', content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}]\n${m.text}` };
+  if (m.api) return { role: 'user', content: m.api, files: m.files };
+  if (m.from === BOSS) return { role: 'user', content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}]\n${m.text || '(sans texte, seulement des fichiers)'}`, files: m.files };
   return null; // lignes purement visuelles : lectures, erreurs
 }
 
@@ -513,14 +514,14 @@ async function takeTurn(id, trigger, options) {
   delete trigger.pending;
   setWorking(id, 1);
   try {
-    const base = [...contextFor(id, trigger), asApiMessage(id, trigger, true)];
+    const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
-    const retry = (raw, why) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: `[Système] ${why}` });
-    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out;
+    const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Système] ${why}` }, ...images] : `[Système] ${why}` });
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out; // hard : du code à lire ou à corriger, il faut réfléchir
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
-      raw = await callModel(id, [...base, ...extra], rounds + fixes > 0 && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)), fast: !corrected && id !== 'laila' });
+      raw = await callModel(id, [...base, ...extra], hard && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)), fast: !corrected && id !== 'laila' });
       out = parseTags(raw);
       if (spoken) out.text = spoken; // correction après coup : ce qui a été dit reste dit
       if (live?.signal.aborted) { // le patron a coupé la parole : on garde ce qui était écrit, et rien d'autre ne part
@@ -534,18 +535,19 @@ async function takeTurn(id, trigger, options) {
         out = { ...out, job: out.job || trigger.text, text: out.text || "Je m'en occupe.", reads: [], change: null };
         raw = `${withoutTags(raw).trim() || out.text}\n<travail>${out.job}</travail>`;
       }
-      if (canSend) sends.push(...out.sends);
+      if (canSend) sends.push(...out.sends.map(s => ({ ...s, files: filesToSend(id, s, trigger) })));
       approval = out.approval || approval;
 
       if (out.reads.length && rounds < MAX_READ_ROUNDS) {
         rounds++;
+        hard ||= out.reads.some(path => !/^joint\//i.test(path));
         line?.close(withoutTags(raw));
-        const note = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.join(', ')}` });
+        const note = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.map(readName).join(', ')}` });
         const files = await readFiles(out.reads, budget, await codeVersion(id), id);
         budget = files.left;
         if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
-        retry(raw, `Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}`);
+        retry(raw, `Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}`, files.images);
         continue;
       }
       const promise = corrected || !canSend ? '' : brokenPromise(id, out, sends, oral);
@@ -560,6 +562,7 @@ async function takeTurn(id, trigger, options) {
         const result = code.ready ? await sendChange(id, out.change) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
         if (result.fixable && fixes < MAX_FIXES) {
           fixes++;
+          hard = true;
           retry(raw, `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
           continue;
         }
@@ -577,7 +580,7 @@ async function takeTurn(id, trigger, options) {
     }
     if (change && !out.text) out.text = 'Mon changement est prêt.';
     if (out.mockup && to === BOSS) {
-      mockup = { ...out.mockup, state: 'dessin', ask: trigger.text || trigger.job || '' };
+      mockup = { ...out.mockup, state: 'dessin', ask: trigger.text || trigger.job || '', ...(trigger.files && { files: trigger.files.map(f => f.id) }) };
       if (mockup.html) raw = raw.replace(mockup.html, '(la page complète)'); // gardée une seule fois
       out.text ||= 'Je vous dessine ça.';
     }
@@ -631,7 +634,7 @@ async function sendAll(from, sends, call) {
         api: `[Système] Échec : personne ne s'appelle « ${who} » dans l'équipe. Rien n'a été envoyé à ce nom.`
       });
     }
-    for (const to of ids) jobs.push({ to, message: s.message, back: s.back || !forBoss });
+    for (const to of ids) jobs.push({ to, message: s.message, back: s.back || !forBoss, files: s.files });
   }
   const list = forBoss ? jobs : jobs.slice(0, MAX_COLLEAGUES);
   const wantsAnswers = list.some(j => j.back);
@@ -651,11 +654,11 @@ async function sendAll(from, sends, call) {
   }
 }
 
-async function deliver(from, { to, message, back }, forBoss, canSend) {
+async function deliver(from, { to, message, back, files }, forBoss, canSend) {
   const line = addMessage(from, { sent: { to, message, state: 'wait', back }, by: DEVICE });
   if (forBoss) settleApprovals(to);
   const inbox = addMessage(to, {
-    from, text: message, pending: true, viaLaila: forBoss,
+    from, text: message, pending: true, viaLaila: forBoss, ...(files && { files }),
     api: forBoss
       ? `[Message du patron, transmis par Laïla]\n${message}`
       : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Système] Réponds à ${nameOf(from)}, pas au patron, en quelques phrases.`
@@ -680,7 +683,9 @@ function settleApprovals(id) {
 // Le patron écrit à un agent.
 function bossSays(id, text, options = {}) {
   settleApprovals(id);
-  const m = addMessage(id, { from: BOSS, text, pending: true, ...(options.cut && { cut: options.cut }) });
+  const { cut, files } = options;
+  if (files?.length) shareDue = true;
+  const m = addMessage(id, { from: BOSS, text, pending: true, ...(cut && { cut }), ...(files?.length && { files }) });
   paintStatus(id);
   return speak(id, m, options);
 }
@@ -769,7 +774,7 @@ function renderSidebar() {
   AGENTS.forEach(a => paintStatus(a.id));
 }
 
-const busyText = id => (working[id] > (drawing[id] || 0) ? 'écrit…' : 'dessine…');
+const busyText = id => doing[id] || (working[id] > (drawing[id] || 0) ? 'écrit…' : 'dessine…');
 
 // Sous le nom : ce que fait l'agent, sinon le dernier message, sinon son métier.
 function previewOf(id) {
@@ -780,7 +785,7 @@ function previewOf(id) {
   if (last.meeting) return { text: `Réunion avec ${nameList(last.meeting.ids)}`, last };
   if (last.sent) return { text: `Envoyé à ${nameOf(last.sent.to)}`, last };
   const who = last.from === BOSS ? 'Vous : ' : last.from && last.from !== id ? `${nameOf(last.from)} : ` : '';
-  return { text: last.info || last.error || who + excerpt(last.text || last.approval || '', 80), last };
+  return { text: last.info || last.error || who + excerpt(last.text || last.approval || (last.files ? filesText(last.files) : ''), 80), last };
 }
 
 function shortDate(m) {
@@ -925,7 +930,7 @@ function renderSentLine(m) {
 function renderMeeting(m) {
   const { ids, topic, log } = m.meeting;
   return `<div class="msg system meeting"><button type="button" data-unfold="${m.key}">👥 Réunion avec ${esc(nameList(ids))}${topic ? ` : ${esc(topic)}` : ''} <u>${m.unfolded ? 'Replier' : 'Voir toute la discussion'}</u></button>
-    ${m.unfolded ? log.map(l => `<p><strong>${l.who === BOSS ? 'Vous' : esc(nameOf(l.who))}</strong> ${esc(l.text)}</p>`).join('') : ''}</div>`;
+    ${m.unfolded ? log.map(l => `<div class="said"><strong>${l.who === BOSS ? 'Vous' : esc(nameOf(l.who))}</strong> ${esc(l.text)}${renderFiles(l.files)}</div>`).join('') : ''}</div>`;
 }
 
 function renderMessage(id, m) {
@@ -948,9 +953,10 @@ function renderMessage(id, m) {
     const invite = !m.invite ? '' : `<button type="button" class="invite" data-invite="${m.key}"><strong>${m.invite.ids.length > 1 ? 'Démarrer la réunion' : `Appeler ${esc(nameOf(m.invite.ids[0]))}`}</strong><span>${esc([m.invite.ids.length > 1 && nameList(m.invite.ids), m.invite.topic].filter(Boolean).join(' · '))}</span></button>`;
     return `<div class="msg agent${fresh}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${change}${invite}${time}</div>`;
   }
-  if (m.from === BOSS) return `<div class="msg user${fresh}"><div class="txt">${formatText(m.text)}</div>${time}</div>`;
+  const words = m.text ? `<div class="txt">${formatText(m.text)}</div>` : '';
+  if (m.from === BOSS) return `<div class="msg user${fresh}">${renderFiles(m.files)}${words}${time}</div>`;
   const label = m.viaLaila ? 'Vous, par Laïla' : `Message de ${esc(nameOf(m.from))}`;
-  return `<div class="msg ${m.viaLaila ? 'user' : 'colleague'}${fresh}"><span class="who">${label}</span><div class="txt">${formatText(m.text)}</div>${time}</div>`;
+  return `<div class="msg ${m.viaLaila ? 'user' : 'colleague'}${fresh}"><span class="who">${label}</span>${renderFiles(m.files)}${words}${time}</div>`;
 }
 
 const visible = {}; // messages affichés par conversation, quand on remonte plus loin que la première page
@@ -986,6 +992,7 @@ function refreshChat(id) {
     return [title, html];
   }), typing].filter(Boolean));
   showMockups(box);
+  showFiles(box);
   if (atBottom) box.scrollTop = box.scrollHeight;
 }
 
@@ -1011,7 +1018,7 @@ function selectAgent(id) {
   const box = document.getElementById('chatMessages');
   box.scrollTop = box.scrollHeight;
   chatInput.value = drafts[id] || '';
-  resizeInput();
+  paintTray(id);
   markRead(id);
   document.querySelectorAll(`.toast[data-id="${id}"]`).forEach(t => t.remove());
 }
@@ -1070,18 +1077,19 @@ const drafts = {}; // texte commencé, gardé quand on change de conversation
 function resizeInput() {
   chatInput.style.height = 'auto';
   chatInput.style.height = Math.min(chatInput.scrollHeight, 140) + 'px';
-  document.querySelector('.composer').classList.toggle('has-text', Boolean(chatInput.value.trim()));
+  document.querySelector('.composer').classList.toggle('has-text', Boolean(chatInput.value.trim() || trayOf(currentAgent?.id).length));
 }
 
 function sendMessage() {
-  const text = chatInput.value.trim();
-  if (!currentAgent || !text) return;
+  if (!currentAgent || !(chatInput.value.trim() || trayOf(currentAgent.id).length)) return;
   stopDictation();
+  const text = chatInput.value.trim(), files = takeTray(currentAgent.id, sendMessage);
+  if (!files || !(text || files.length)) return; // un fichier est encore en train d'être lu : on enverra juste après
   chatInput.value = '';
   resizeInput();
   const box = document.getElementById('chatMessages');
   box.scrollTop = box.scrollHeight;
-  bossSays(currentAgent.id, text);
+  bossSays(currentAgent.id, text, { files });
 }
 
 chatInput.addEventListener('keydown', e => {
@@ -1136,7 +1144,7 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && cu
 
 document.getElementById('version').textContent = VERSION;
 async function start() {
-  await Promise.all([openSync(), loadMemory()]);
+  await Promise.all([openSync(), openFiles(), loadMemory()]);
   closeUnfinished();
   renderSidebar();
   if (!isNarrow()) selectAgent('laila'); // sur téléphone, on ouvre sur la liste

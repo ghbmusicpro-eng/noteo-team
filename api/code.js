@@ -54,12 +54,13 @@ async function fileAt(path, sha) {
   catch (e) { if (e.status === 404) return null; throw e; }
 }
 
-async function newContent({ path, content, edits }, sha) {
+async function newContent({ path, content, edits, base64 }, sha) {
   if (!/^[\w@.-]+(\/[\w@.-]+)*$/.test(path) || path.includes('..') || path.startsWith('.github/')) throw problem(`le chemin « ${path} » n'est pas autorisé`, 'edition');
+  if (base64) return { sha: (await github('/git/blobs', { method: 'POST', body: { content: base64, encoding: 'base64' } })).sha }; // une image, un son…
   const old = await fileAt(path, sha);
   if (content !== undefined) {
     if (old !== null) throw problem(`${path} existe déjà : modifie-le avec <avant> et <apres>`, 'edition');
-    return content;
+    return { content };
   }
   if (old === null) throw problem(`${path} n'existe pas`, 'edition');
   let text = old.replace(/\r\n/g, '\n');
@@ -71,7 +72,7 @@ async function newContent({ path, content, edits }, sha) {
       ? `dans ${path}, le passage ${where} apparaît ${parts.length - 1} fois : ajoute les lignes autour pour qu'il soit unique`
       : `dans ${path}, le passage ${where} est introuvable : recopie-le exactement comme dans le fichier`, 'edition');
   }
-  return old.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
+  return { content: old.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text };
 }
 
 async function propose({ title, files, number }) {
@@ -81,7 +82,7 @@ async function propose({ title, files, number }) {
   const branch = open ? open.head.ref : `equipe-${Date.now().toString(36)}`;
   const parent = await headOf(open ? branch : main);
   const tree = [];
-  for (const file of files) tree.push({ path: file.path, mode: '100644', type: 'blob', content: await newContent(file, parent) });
+  for (const file of files) tree.push({ path: file.path, mode: '100644', type: 'blob', ...await newContent(file, parent) });
   const base = (await github(`/git/commits/${parent}`)).tree.sha;
   const next = (await github('/git/trees', { method: 'POST', body: { base_tree: base, tree } })).sha;
   if (next === base) throw problem('ce changement ne modifie rien', 'edition');

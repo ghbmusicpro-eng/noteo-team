@@ -1,5 +1,7 @@
 // Relais entre le site et le fournisseur de modèles.
 // Reçoit  : { model, system, messages, think, stream, long }  long : une réponse longue, comme une maquette
+//           Un message contient un texte, ou une liste de morceaux : { type: 'text', text },
+//           { type: 'image', kind: 'image/jpeg', data } et { type: 'audio', data } (du WAV), en base64.
 // Renvoie : { reply, model, usage } ou { error, code }.
 // Avec stream, le texte part au fil de l'eau : data: { t: "morceau" } puis data: { done: true }.
 import { allowed } from './code.js';
@@ -27,28 +29,52 @@ const ATTEMPT_LONG_MS = 230000;  // écrire du code ou une maquette
 const TOTAL_MS = 285000;         // Vercel coupe à 300 secondes
 
 // Réglages à essayer, du plus économique au plus simple. Si le fournisseur en refuse un, on passe au suivant.
-// Le cache évite de repayer les consignes de l'agent à chaque message.
+// Le cache évite de repayer les consignes de l'agent, et les images déjà vues, à chaque message.
 const goodVariant = {};
-function variantsFor(name, system, think) {
-  if (!isClaude(name)) return [{ system, reasoning_effort: 'none' }, { system, reasoning_effort: 'low' }, { system }];
-  const cached = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }];
+function variantsFor(name, system, think, list) {
+  if (!isClaude(name)) {
+    const messages = forOthers(list);
+    if (list.some(m => m.pieces.some(p => p.type === 'audio'))) return [{ system, messages, reasoning_effort: 'low' }, { system, messages }]; // sans réflexion, il n'entend rien
+    return [{ system, messages, reasoning_effort: 'none' }, { system, messages, reasoning_effort: 'low' }, { system, messages }];
+  }
+  const cached = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages = forClaude(list);
   const thinking = !think && NO_THINKING[name] ? { thinking: NO_THINKING[name] } : {};
-  return [{ system: cached, ...thinking }, { system, ...thinking }, { system }];
+  return [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
 }
 
 // L'API veut une alternance user / assistant qui commence par user.
+const IMAGE_KIND = /^image\/(jpeg|png|webp|gif)$/;
+const piecesOf = content => (Array.isArray(content) ? content : [{ type: 'text', text: content }]).flatMap(p => {
+  if (p?.type === 'image' || p?.type === 'audio') return typeof p.data === 'string' && p.data && (p.type === 'audio' || IMAGE_KIND.test(p.kind)) ? [p] : [];
+  const text = String(p?.text || '').trim();
+  return text ? [{ type: 'text', text }] : [];
+});
 function cleanMessages(list) {
   const out = [];
   for (const m of list) {
-    const role = m.role === 'assistant' ? 'assistant' : 'user';
-    const content = String(m.content || '').trim();
-    if (!content || (!out.length && role === 'assistant')) continue;
-    const last = out[out.length - 1];
-    if (last && last.role === role) last.content += '\n\n' + content;
-    else out.push({ role, content });
+    const role = m?.role === 'assistant' ? 'assistant' : 'user', pieces = piecesOf(m?.content), last = out.at(-1);
+    if (!pieces.length || (!out.length && role === 'assistant')) continue;
+    if (last?.role === role) last.pieces.push(...pieces);
+    else out.push({ role, pieces });
   }
   return out;
 }
+
+// Chaque fournisseur a son format. Un message sans image ni son reste un simple texte.
+const textOf = pieces => pieces.every(p => p.type === 'text') && pieces.map(p => p.text).join('\n\n');
+function forClaude(list, cache) {
+  const last = cache ? list.findLastIndex(m => m.pieces.some(p => p.type === 'image')) : -1; // on met en cache jusqu'à la dernière image
+  return list.map(({ role, pieces }, i) => {
+    const content = textOf(pieces) || pieces.filter(p => p.type !== 'audio').map(p => (p.type === 'text' ? { ...p } : { type: 'image', source: { type: 'base64', media_type: p.kind, data: p.data } }));
+    if (i === last) content.at(-1).cache_control = { type: 'ephemeral' };
+    return { role, content };
+  });
+}
+const forOthers = list => list.map(({ role, pieces }) => ({
+  role,
+  content: textOf(pieces) || pieces.map(p => (p.type === 'image' ? { type: 'image_url', image_url: { url: `data:${p.kind};base64,${p.data}` } }
+    : p.type === 'audio' ? { type: 'input_audio', input_audio: { data: p.data, format: 'wav' } } : p))
+}));
 
 function errorCode(status, text) {
   if (/credit|balance|quota|insufficient|payment/i.test(text) || status === 402) return 'credits';
@@ -134,16 +160,16 @@ export default async function handler(req, res) {
   const finish = info => { res.write(`data: ${JSON.stringify(info)}\n\n`); return res.end(); };
 
   for (const name of models) {
-    const variants = variantsFor(name, String(system || ''), think);
+    const variants = variantsFor(name, String(system || ''), think, clean);
     let refused = false;
-    const key = `${name}|${!!think}`;
+    const key = `${name}|${!!think}|${variants.length}`;
     for (let i = goodVariant[key] || 0; i < variants.length; i++) {
       const left = TOTAL_MS - (Date.now() - start);
       if (left < 5000) break;
       const flow = Boolean(stream) && canStream && !mute;
       try {
         last = await callOnce(baseUrl, apiKey, {
-          model: name, max_tokens: big ? 16000 : stream ? 1200 : 4000, messages: clean, ...variants[i]
+          model: name, max_tokens: big ? 16000 : stream ? 1200 : 4000, ...variants[i]
         }, Math.min(big ? ATTEMPT_LONG_MS : ATTEMPT_MS, left), onText, flow);
       } catch (e) {
         last = { status: 504, error: `${name} : ${e.message}` };

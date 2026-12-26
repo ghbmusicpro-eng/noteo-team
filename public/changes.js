@@ -55,10 +55,12 @@ async function startCode() {
 
 // === CE QU'UN AGENT ÉCRIT ===
 // <modifier titre="…"><fichier chemin="…"><avant>…</avant><apres>…</apres></fichier></modifier>
+// Pour mettre un fichier du patron dans Noteo : <fichier chemin="public/noteo/logo.png" joint="joint/abc-logo.png"></fichier>
 const inner = s => s.replace(/^[ \t]*\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
 function parseChange(attrs, body, closed) {
-  const files = [...body.matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
-    const path = readAttr(about, 'chemin').replace(/^\.?\//, ''), whole = /<contenu>([\s\S]*?)<\/contenu>/i.exec(text);
+  const files = [...body.replace(/<fichier\b([^>]*?)\/>/gi, '<fichier$1></fichier>').matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
+    const path = readAttr(about, 'chemin').replace(/^\.?\//, ''), whole = /<contenu>([\s\S]*?)<\/contenu>/i.exec(text), joint = readAttr(about, 'joint');
+    if (joint) return { path, joint: /^joint\//i.test(joint) ? joint : `joint/${joint}` };
     if (whole) return { path, content: `${inner(whole[1])}\n` };
     return { path, edits: [...text.matchAll(/<avant>([\s\S]*?)<\/avant>\s*<apr[eè]s>([\s\S]*?)<\/apr[eè]s>/gi)].map(([, before, after]) => ({ before: inner(before), after: inner(after) })) };
   });
@@ -80,12 +82,22 @@ async function sendChange(id, { title, files, closed }) {
   if (!files.length || files.some(f => !f.path || (f.edits && !f.edits.length))) return { error: 'il manque un <fichier chemin="…">, ou ses parties <avant> et <apres>', fixable: true };
   const before = openChange(id);
   try {
+    files = await Promise.all(files.map(async file => (file.joint ? { path: file.path, base64: await bytesForCode(file.joint) } : file)));
+    if (files.reduce((n, f) => n + (f.base64?.length || 0), 0) > 4000000) return { error: 'ces fichiers sont trop lourds pour un seul changement : 3 Mo au maximum', fixable: true };
     const res = await post('/api/code', { action: 'proposer', title: `${nameOf(id)} : ${title}`, files, number: before?.change.number });
     const data = await res.json();
     if (!res.ok) return { error: data.error, fixable: data.code === 'edition' };
     if (before?.change.number === data.number) { before.change.state = 'suite'; save(id, before); }
     return { change: { ...data, title, paths: files.map(f => f.path), state: 'ouvert', preview: 'attente', since: Date.now() } };
-  } catch (e) { return { error: e.message || ERROR_TEXT.reseau }; }
+  } catch (e) { return { error: e.message || ERROR_TEXT.reseau, fixable: e.fixable }; }
+}
+
+// Un fichier du patron, tel quel, pour le mettre dans le projet.
+async function bytesForCode(path) {
+  const { f, inside } = parseJoint(path), { base64, entriesOf } = await readers();
+  if (!f) throw Object.assign(new Error(`il n'y a pas de fichier « ${path} »`), { fixable: true });
+  const entries = inside && entriesOf(await bytesOf(f)), entry = entries && (entries[inside - 1] || entries.find(e => e.path.endsWith(inside)));
+  return base64(new Blob([entry ? await entry.open() : await bytesOf(f)]));
 }
 
 // === LA VERSION TEST ===
@@ -183,7 +195,7 @@ const changeNews = c => `[Système] Ton changement « ${c.title} » : ${{
 }[c.state]}`;
 
 // === FENÊTRE « CODE » : le guide de connexion, puis tous les changements ===
-const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new?name=Noteo%20Team&description=Acces%20de%20mes%20agents%20au%20code%20de%20Noteo&target_name=ghbmusicpro-eng&expires_in=366&contents=write&pull_requests=write';
+const TOKEN_PAGE = 'https://github.com/settings/personal-access-tokens/new?name=Noteo%20Team&description=Acces%20de%20mes%20agents%20au%20code%20de%20Noteo&target_name=ghbmusicpro-eng&expires_in=365&contents=write&pull_requests=write';
 const VERCEL_PAGE = 'https://vercel.com/ghb16/noteo-teamchat';
 
 function paintCodeBox() {
