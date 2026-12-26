@@ -535,7 +535,7 @@ function asApiMessage(id, m, asked) {
 function contextFor(id, trigger) {
   const list = chats[id] || [];
   return list.slice(list.findLastIndex(m => m.topic) + 1)
-    .filter(m => m !== trigger && !m.pending)
+    .filter(m => m !== trigger && !m.pending && !(m.from === id && offScript(m.raw || m.text) === Infinity)) // une réponse hors de son rôle l'y enfermerait
     .slice(-MAX_HISTORY)
     .flatMap(m => asApiMessage(id, m) || []);
 }
