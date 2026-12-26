@@ -220,7 +220,7 @@ document.addEventListener('click', e => {
 });
 
 // Ce que l'agent apprend de la décision, à sa prochaine réponse.
-const changeNews = c => `[Système] Ton changement « ${c.title} » : ${{
+const changeNews = c => `[Application] Ton changement « ${c.title} » : ${{
   ouvert: { attente: "il est appliqué sur une version test, qui se prépare.", prete: "il est sur une version test. Le patron n'a pas encore décidé.", ratee: 'la version test ne se construit pas : il y a une erreur dans ton code.', perdue: "il est appliqué, mais la version test n'arrive pas." }[c.preview],
   valide: 'le patron a validé, il est dans le vrai code.', refuse: "le patron a refusé, le vrai code n'a pas changé.",
   annule: "le patron est revenu en arrière, il n'est plus dans le vrai code.", suite: 'tu l\'as complété ensuite.'

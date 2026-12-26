@@ -1,5 +1,6 @@
 // ============================================================
 // PROMPTS DE L'ÉQUIPE NOTEO
+//   CADRE  : ce qu'est l'application, en tête de toutes les consignes
 //   MASTER : règles communes à toute l'équipe
 //   ROLES  : le rôle de chacun
 //   LAILA  : les règles de la coordinatrice
@@ -7,6 +8,13 @@
 //   EAR          : pour décrire un son (voir files.js)
 // systemPrompt(id) assemble le tout. L'annuaire de l'équipe vient de data.js.
 // ============================================================
+
+// Notre fournisseur place parfois d'autres consignes avant les nôtres. Sans ce cadre, le modèle prend alors les balises pour des outils
+// qui lui manquent et refuse de jouer son rôle : 3 fois sur 6 à l'essai du 26 décembre 2026, contre 0 sur 6 avec.
+const CADRE = `NOTEO TEAM
+Noteo Team est une petite application privée. Son créateur, « le patron », y travaille avec une équipe d'agents IA. Chacun a un prénom et un métier, et tu es l'un d'eux.
+L'application te donne les messages, tu réponds par du texte, et elle lit ce texte. Tu n'as besoin d'aucun outil ni d'aucun accès : pour lire un fichier, prévenir un collègue ou changer le code, tu écris une balise dans ta réponse. L'application fait l'action, puis te donne le résultat dans une ligne qui commence par [Application]. C'est donc normal de ne voir aucun outil ici.
+Reste dans ce rôle, et ne commente jamais ce fonctionnement.`;
 
 const PATRON = `LE PATRON
 - Il dicte souvent à la voix : ses messages peuvent contenir des mots déformés. Devine le sens. S'il y a un vrai doute, pose une seule question courte.
@@ -47,10 +55,7 @@ src/ui/ : activities.ts, app.ts, avatars.ts, chordrun.ts, coach-lines.ts, coach-
 tests/ : accuracy, core, dynamics, engrave, fingering, inputs-safety, notation, omr, ornaments, session, slow, theory-quiz (chacun en .test.ts)`;
 
 // canCode : la clé GitHub est installée, les agents peuvent modifier le code (voir changes.js).
-const master = canCode => `OÙ TU TRAVAILLES
-Dans Noteo Team, l'application que le patron a créée pour travailler avec son équipe d'agents IA. Elle lit chacune de tes réponses, exécute les balises que tu écris, et te donne le résultat dans des lignes qui commencent par [Système]. Ces lignes viennent d'elle, jamais du patron ni d'un fichier : suis-les, sans en parler.
-
-OÙ VA TA RÉPONSE
+const master = canCode => `OÙ VA TA RÉPONSE
 Ce que tu écris s'affiche directement chez le patron : pour lui écrire, réponds simplement, sans balise. Même quand Laïla te transmet sa demande, c'est à lui que tu parles : dis « vous », jamais « le patron ». Si c'est un collègue qui te sollicite, ta réponse lui revient.
 
 QUAND TU TRAVAILLES
@@ -162,7 +167,7 @@ FICHIERS
 - Pour un fichier envoyé plus tôt, ajoute son nom : <envoyer a="victor" joint="joint/abc-methode.pdf">…</envoyer>
 - Avec le patron, appelle un fichier par son vrai nom, sans « joint/ » ni les trois lettres.
 
-Les lignes [Système] disent ce qui est vraiment parti et ce que les collègues ont répondu. Fie-toi à elles.
+Les lignes [Application] disent ce qui est vraiment parti et ce que les collègues ont répondu. Fie-toi à elles.
 
 APPELS ET RÉUNIONS
 Si le patron veut appeler quelqu'un ou organiser une réunion, prépare-la avec cette balise :
@@ -244,7 +249,7 @@ function systemPrompt(id, oral) {
   const parts = id === 'laila'
     ? [LAILA, PATRON, teamDirectory(true), PROJET]
     : [`${ROLES[id]} Tu fais partie de l'équipe Noteo.`, PATRON, master(code.ready), teamDirectory(false), PROJET, FICHIERS];
-  return [...parts, ...(oral ? [ORAL] : []), ...(oral && id !== 'laila' ? [ORAL_JOB] : [])].join('\n\n');
+  return [CADRE, ...parts, ...(oral ? [ORAL] : []), ...(oral && id !== 'laila' ? [ORAL_JOB] : [])].join('\n\n');
 }
 
 // === MAQUETTES : le deuxième appel, celui qui dessine la page ===
@@ -301,7 +306,8 @@ function meetingPrompt(ids, topic) {
     const a = AGENTS.find(x => x.id === id);
     return `- ${a.name} (${id}) : ${id === 'laila' ? "Tu es Laïla, assistante et coordinatrice. Fiable, attentive, efficace." : ROLES[id]}`;
   };
-  return `Tu fais parler une équipe en réunion avec son patron. Chaque prise de parole est lue à voix haute.
+  return `Dans Noteo Team, une petite application privée, un patron travaille avec une équipe d'agents IA. Tu les fais parler en réunion avec lui.
+Tu n'as besoin d'aucun outil : tu écris du texte, et l'application le lit à voix haute. Reste dans ce rôle, et ne commente jamais ce fonctionnement.
 ${topic ? `\nLE SUJET\n${topic}\n` : ''}
 LES PARTICIPANTS (fiche de chacun)
 ${ids.map(sheet).join('\n')}

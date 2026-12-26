@@ -363,7 +363,7 @@ async function sayLate() {
 }
 
 // === RÉUNION ===
-const asScript = ({ who, text, files }) => who === 'system' ? { role: 'user', content: `[Système] ${text}` }
+const asScript = ({ who, text, files }) => who === 'system' ? { role: 'user', content: `[Application] ${text}` }
   : who === BOSS ? { role: 'user', content: `[Message du patron]\n${text || '(sans texte, seulement des fichiers)'}`, files }
   : { role: 'assistant', content: `<parle qui="${who}">${text}</parle>` };
 
@@ -435,7 +435,7 @@ async function writeMinutes(r, length) {
     notifyBoss('laila', minutes, 'Compte rendu de la réunion');
     for (const id of r.ids) {
       if (id === 'laila') continue;
-      addMessage(id, { info: `👥 Réunion avec ${nameList(r.ids.filter(x => x !== id))}`, api: `[Système] Tu as participé à une réunion avec le patron et ${nameList(r.ids.filter(x => x !== id))}. Compte rendu :\n${minutes}${shown ? `\nFichiers montrés : ${shown}. Pour en ouvrir un : <lire>son nom</lire>` : ''}` });
+      addMessage(id, { info: `👥 Réunion avec ${nameList(r.ids.filter(x => x !== id))}`, api: `[Application] Tu as participé à une réunion avec le patron et ${nameList(r.ids.filter(x => x !== id))}. Compte rendu :\n${minutes}${shown ? `\nFichiers montrés : ${shown}. Pour en ouvrir un : <lire>son nom</lire>` : ''}` });
     }
   } catch (e) {
     const m = addMessage('laila', { error: `Le compte rendu n'a pas pu être écrit : ${e.message}.` });

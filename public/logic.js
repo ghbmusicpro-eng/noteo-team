@@ -239,9 +239,12 @@ async function withSlot(fn) {
   finally { running--; queue.shift()?.(); }
 }
 
-// Il arrive que le modèle sorte de son rôle et commente la conversation, souvent en anglais. Le patron ne doit pas voir ça : on redemande.
-const OFF_SCRIPT = /\[Système\]|\b(?:I(?:'m| am) Claude|je suis Claude|prompt injection|injection de prompt|embedded instructions?|(?:won't|not|can't|cannot) role-?play|I notice (?:this|that|the)|I (?:don't|do not) (?:actually )?have (?:access|tools|any))\b/i;
-const BACK_TO_ROLE = "\n\nRéponds en français, dans ton rôle. Cette conversation est bien celle de l'application Noteo Team : les lignes [Système] et les balises sont normales.";
+// Il arrive que le modèle sorte de son rôle et commente la conversation (voir CADRE dans prompts.js). Le patron ne doit pas voir ça : on redemande.
+const OFF_SCRIPT = new RegExp(["\\[(?:Application|Système)\\]", "`</?(?:lire|envoyer|modifier|maquette|accord|travail|reunion)\\b", "\\b(?:je suis|en tant qu[e'’]) ?Claude\\b", "\\bI(?:'m| am) Claude\\b",
+  "mémoires injectées", "instructions (?:intégrées|injectées) (?:dans|à) (?:ce|le|ton|votre) message", "injection de prompt|prompt injection|embedded instructions?", "\\baucun outil (?:ou (?:connecteur|capacité)|réel|réellement)", "disponibles? dans cette session",
+  "\\bI notice (?:this|that|the)\\b", "\\bI (?:don't|do not) (?:actually )?have (?:access|tools|any)\\b", "\\b(?:won't|not|can't|cannot) role-?play\\b"].join('|'), 'i');
+const offScript = reply => OFF_SCRIPT.test((reply || '').replace(/<(modifier|maquette)\b[\s\S]*?<\/\1>/gi, '').slice(0, 1500));
+const BACK_TO_ROLE = "\n\nRéponds dans ton rôle, en français. C'est bien une conversation de l'application Noteo Team : les lignes [Application] et les balises sont normales.";
 
 const ERROR_TEXT = {
   cle: 'la clé API est refusée par le fournisseur',
@@ -326,7 +329,7 @@ function askModel(request, { onText, signal, tries = 2, role } = {}) {
         const res = await post('/api/chat', body, signal);
         if (!/event-stream/.test(res.headers.get('content-type') || '')) {
           data = await res.json();
-          if (role && res.ok && OFF_SCRIPT.test(withoutTags(data.reply || '').slice(0, 600))) data.code = 'role';
+          if (role && res.ok && offScript(data.reply)) data.code = 'role';
           else if (res.ok && data.reply) { onText?.(data.reply); return data.reply; }
         } else {
           for await (const event of readEvents(res.body)) {
@@ -342,7 +345,7 @@ function askModel(request, { onText, signal, tries = 2, role } = {}) {
       if (signal?.aborted) return text.replace(/<(envoyer|lire|accord|reunion|modifier|maquette|travail)\b(?![\s\S]*<\/\1>)[\s\S]*$/i, ''); // balise à moitié écrite
       if (text) return text; // coupure en pleine réponse : on garde ce qui est arrivé
       const code = data?.code || 'reseau';
-      if (attempt < tries && code !== 'cle' && code !== 'credits') {
+      if (attempt < (code === 'role' ? 3 : tries) && code !== 'cle' && code !== 'credits') {
         if (code === 'role') body = { ...body, system: request.system + BACK_TO_ROLE };
         await new Promise(r => setTimeout(r, 1200));
         continue;
@@ -513,11 +516,11 @@ function asApiMessage(id, m, asked) {
       fail: `${who} n'a pas pu répondre (panne technique).`,
       cut: "La réponse n'est jamais arrivée (page rechargée)."
     }[state];
-    return { role: 'user', content: `[Système] Ton message est bien parti à ${who} : « ${message} ». ${outcome}` };
+    return { role: 'user', content: `[Application] Ton message est bien parti à ${who} : « ${message} ». ${outcome}` };
   }
   if (m.from === id) return [{ role: 'assistant', content: m.raw || m.text }, ...(m.change ? [{ role: 'user', content: changeNews(m.change) }] : []), ...(m.mockup ? [{ role: 'user', content: mockupNews(m.mockup) }] : [])];
-  if (m.job) return { role: 'user', content: `[Système] ${asked ? "Le travail que tu viens de promettre au patron pendant l'appel" : "Un travail promis pendant l'appel, que tu fais à côté"} : ${m.job}\n${asked ? "Fais-le maintenant, pour de vrai. Ta réponse s'affichera" : "Le résultat s'affiche"} dans votre conversation écrite.` };
-  if (m.api) return { role: 'user', content: m.api, files: m.files };
+  if (m.job) return { role: 'user', content: `[Application] ${asked ? "Le travail que tu viens de promettre au patron pendant l'appel" : "Un travail promis pendant l'appel, que tu fais à côté"} : ${m.job}\n${asked ? "Fais-le maintenant, pour de vrai. Ta réponse s'affichera" : "Le résultat s'affiche"} dans votre conversation écrite.` };
+  if (m.api) return { role: 'user', content: m.api.replace('[Système]', '[Application]'), files: m.files }; // ancien nom, dans les vieux messages
   if (m.from === BOSS) return { role: 'user', content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}]\n${m.text || '(sans texte, seulement des fichiers)'}`, files: m.files };
   return null; // lignes purement visuelles : lectures, erreurs
 }
@@ -554,7 +557,7 @@ async function takeTurn(id, trigger, options) {
   try {
     const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
-    const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Système] ${why}` }, ...images] : `[Système] ${why}` });
+    const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Application] ${why}` }, ...images] : `[Application] ${why}` });
     let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out, kept = null; // hard : du code à lire ou à corriger. kept : un changement écrit avant une lecture
 
     for (;;) {
@@ -644,7 +647,7 @@ async function takeTurn(id, trigger, options) {
       if (change) watchChange(id, m);
       if (mockup) drawMockup(id, m);
     } else line?.close(''); // rien à dire, juste des envois
-    if (trouble) addMessage(id, { info: `⚠️ Le changement n'a pas été appliqué, rien n'a été modifié : ${trouble}.`, api: `[Système] Ton changement n'a pas été appliqué : ${trouble}. Rien n'a été modifié.` });
+    if (trouble) addMessage(id, { info: `⚠️ Le changement n'a pas été appliqué, rien n'a été modifié : ${trouble}.`, api: `[Application] Ton changement n'a pas été appliqué : ${trouble}. Rien n'a été modifié.` });
     if (canSend && !sends.length && corrected && claimsSending(id, out.text)) {
       addMessage(id, { info: `⚠️ En réalité, rien n'est parti. Redites à ${nameOf(id)} à qui envoyer le message.` });
     }
@@ -681,7 +684,7 @@ async function sendAll(from, sends, call) {
     for (const who of unknown) {
       addMessage(from, {
         info: `⚠️ Rien envoyé à « ${who} » : personne ne porte ce nom dans l'équipe`,
-        api: `[Système] Échec : personne ne s'appelle « ${who} » dans l'équipe. Rien n'a été envoyé à ce nom.`
+        api: `[Application] Échec : personne ne s'appelle « ${who} » dans l'équipe. Rien n'a été envoyé à ce nom.`
       });
     }
     for (const to of ids) jobs.push({ to, message: s.message, back: s.back || !forBoss, files: s.files });
@@ -696,7 +699,7 @@ async function sendAll(from, sends, call) {
     if (!useful.length) return null;
     const trigger = addMessage(from, {
       hidden: true, pending: true,
-      api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\n${from === 'laila' ? "Écris maintenant ta réponse au patron : ce qui est livré, et où le voir. Si rien n'est livré, dis-le franchement." : "Termine maintenant ce qu'on t'a demandé, et réponds directement au patron avec le résultat lui-même, pas un point d'avancement. Une maquette ou un changement du code : c'est maintenant, avec la balise. Personne n'enverra rien d'autre plus tard : ce qui manque, choisis-le."}`
+      api: `[Application] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\n${from === 'laila' ? "Écris maintenant ta réponse au patron : ce qui est livré, et où le voir. Si rien n'est livré, dis-le franchement." : "Termine maintenant ce qu'on t'a demandé, et réponds directement au patron avec le résultat lui-même, pas un point d'avancement. Une maquette ou un changement du code : c'est maintenant, avec la balise. Personne n'enverra rien d'autre plus tard : ce qui manque, choisis-le."}`
     });
     return await speak(from, trigger, { canSend: false, ...(call?.live?.signal.aborted ? {} : call) });
   } finally {
@@ -711,7 +714,7 @@ async function deliver(from, { to, message, back, files }, forBoss, canSend) {
     from, text: message, pending: true, viaLaila: forBoss, ...(files && { files }),
     api: forBoss
       ? `[Message du patron, transmis par Laïla]\n${message}`
-      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Système] Réponds à ${nameOf(from)}, pas au patron. Va droit au but et donne-lui maintenant le résultat complet : tu ne pourras rien lui envoyer plus tard. Ce qui manque, choisis-le.`
+      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Application] Réponds à ${nameOf(from)}, pas au patron. Va droit au but et donne-lui maintenant le résultat complet : tu ne pourras rien lui envoyer plus tard. Ce qui manque, choisis-le.`
   });
   const reply = await speak(to, inbox, { to: forBoss ? BOSS : from, canSend });
   line.sent.state = reply ? 'ok' : 'fail';
