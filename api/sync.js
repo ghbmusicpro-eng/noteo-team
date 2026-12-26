@@ -9,6 +9,8 @@
 //   POST { action: 'lire', id, n, sonder }       -> { paquets: [{ n, b }], suite }
 //   POST { action: 'ranger', id, n, b }          -> { n }
 //   POST { action: 'copie', id, i, b }           -> { b }  copie complète, pour qu'un nouvel appareil n'ait pas tout à relire
+//   POST { action: 'deposer', id, f, i, b }      -> { ok }  un fichier joint, coupé en morceaux
+//   POST { action: 'reprendre', id, f, i }       -> { b }
 import { get, put } from '@vercel/blob';
 import { getCache } from '@vercel/functions';
 import { allowed } from './code.js';
@@ -135,13 +137,19 @@ async function copy({ id, i, b }) {
   return { ok: true };
 }
 
-const ACTIONS = { activer: activate, suivre: follow, lire: readAfter, ranger: store, copie: copy };
+// === LES FICHIERS JOINTS : un morceau par écriture, relu seulement quand un autre appareil en a besoin ===
+const deposit = async ({ id, f, i, b }) => { await write(`${id}/f-${f}-${i}`, b, true); return { ok: true }; };
+const fetchPart = async ({ id, f, i }) => ({ b: await read(`${id}/f-${f}-${i}`) });
+
+const ACTIONS = { activer: activate, suivre: follow, lire: readAfter, ranger: store, copie: copy, deposer: deposit, reprendre: fetchPart };
+const SIZES = { suivre: 400000, deposer: 4100000 }; // Vercel refuse les demandes de plus de 4,5 Mo
 const whole = x => Number.isInteger(x) && x >= 0 && x < 1e7;
 const isValid = q => Object.hasOwn(ACTIONS, q.action) && /^[0-9a-f]{32}$/.test(q.id)
-  && (q.b === undefined || (typeof q.b === 'string' && q.b.length > 0 && q.b.length < (q.action === 'suivre' ? 400000 : 3000000)))
+  && (q.b === undefined || (typeof q.b === 'string' && q.b.length > 0 && q.b.length < (SIZES[q.action] || 3000000)))
   && (q.action !== 'suivre' || (/^[0-9a-z]{8}$/.test(q.moi) && Number.isFinite(q.v)))
   && (!['lire', 'ranger'].includes(q.action) || whole(q.n))
-  && (q.action !== 'ranger' || Boolean(q.b))
+  && (!['ranger', 'deposer'].includes(q.action) || Boolean(q.b))
+  && (!['deposer', 'reprendre'].includes(q.action) || (/^[0-9a-z]{10}$/.test(q.f) && whole(q.i) && q.i < 20))
   && (q.action !== 'copie' || (whole(q.i) && q.i < 100));
 
 export default async function handler(req, res) {
