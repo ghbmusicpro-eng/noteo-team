@@ -430,7 +430,8 @@ async function writeMinutes(r, length) {
     const shown = [...new Set(r.log.flatMap(l => l.files || []))].map(f => `${nickOf(f)} (${forAgent(f)})`).join(', ');
     const minutes = await askModel({ model: SONNET, system: MINUTES, messages: [{ role: 'user', content: `Participants : ${nameList(r.ids)}\nSujet : ${r.topic || 'libre'}\n\n${script}` }], think: false });
     const text = `Compte rendu de la réunion avec ${nameList(r.ids)} (${length})${r.topic ? ` : ${r.topic}` : ''}\n\n${minutes}`;
-    addMessage('laila', { from: 'laila', to: BOSS, text });
+    const approval = /qui fait quoi/i.test(minutes) ? 'Chacun fait sa part maintenant et vous livre son résultat.' : '';
+    addMessage('laila', { from: 'laila', to: BOSS, text, ...(approval && { approval, raw: `${text}\n<accord>${approval}</accord>` }) });
     notifyBoss('laila', minutes, 'Compte rendu de la réunion');
     for (const id of r.ids) {
       if (id === 'laila') continue;

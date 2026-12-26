@@ -9,7 +9,7 @@
 // les fichiers joints dans files.js, la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v11';
+const VERSION = 'v11.1';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -26,7 +26,7 @@ const AGENT_MODELS = {
 // Garde-fous de dépense
 const MAX_PARALLEL = 5;        // appels en même temps
 const MAX_HISTORY = 20;        // messages relus à chaque réponse
-const MAX_READ_ROUNDS = 3;     // allers-retours de lecture par réponse
+const MAX_READ_ROUNDS = 5;     // allers-retours de lecture par réponse
 const MAX_FIXES = 2;           // corrections d'un changement de code qui ne s'applique pas
 const MAX_FILES = 4;           // fichiers par lecture
 const MAX_READ_CHARS = 100000; // caractères de code lus par réponse
@@ -249,8 +249,10 @@ const ERROR_TEXT = {
   reseau: 'la connexion a été coupée'
 };
 
-const callModel = (id, messages, think, oral, live) => {
-  const request = { model: think ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think };
+// hard : il a du code à lire ou à écrire. On lui laisse la place d'une longue réponse. La réflexion préalable du modèle, elle, prenait
+// trois à cinq minutes par réponse, pour un résultat équivalent.
+const callModel = (id, messages, hard, oral, live) => {
+  const request = { model: hard ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think: false, long: hard };
   return live?.fast ? askFastest(request, live) : askModel(request, live);
 };
 
@@ -408,7 +410,8 @@ function resolveRecipients(to, sender) {
 
 // Un agent qui annonce un envoi sans mettre la balise n'a rien envoyé : on le détecte pour le faire corriger.
 const SAYS_SENDING = new RegExp("\\b(?:je (?:le |la |les |l'|lui |leur )*(?:transmets|envoie|previens|relaie|contacte|fais suivre|fais passer|passe)"
-  + "|je vais (?:le |la |les |l'|lui |leur )*(?:transmettre|envoyer|prevenir|relayer|contacter|faire suivre|faire passer|passer|demander)"
+  + "|je (?:vais|viens de) (?:le |la |les |l'|lui |leur )*(?:transmettre|envoyer|prevenir|relayer|contacter|relancer|faire suivre|faire passer|passer|demander)"
+  + "|je (?:le |la |les |l')*relance"
   + "|c'est (?:transmis|envoye|parti)|message (?:transmis|envoye))\\b");
 function claimsSending(id, text) {
   const t = plain(text);
@@ -417,17 +420,35 @@ function claimsSending(id, text) {
 }
 
 // Un agent qui annonce une action sans la balise n'a rien fait. Renvoie de quoi le faire corriger, ou rien.
-const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare)|je (?:modifie|corrige|remplace|prepare) |version test)\b/;
+const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare|integre|livre)|je (?:modifie|corrige|remplace|prepare|integre) |version test|(?:modifications?|changements?|code) (?:est|sont) (?:maintenant |bien )?(?:faite?s?|en place|prete?s?|modifie|livre))\b/;
 const SAYS_DRAWING = /\b(?:je (?:vous |te |la |le |les |l')*(?:prepare|dessine|fais|montre|refais|modifie|mets a jour)|je vais (?:vous |te |la |le |les |l')*(?:preparer|dessiner|faire|montrer|refaire|modifier|mettre a jour)|voici)\b[^.!?]{0,80}\b(?:maquette|prototype|apercu)\b/;
 const SAYS_JOB = /\b(je m'en occupe|je m'y mets|je (?:le|la|les) (?:fais|prepare)|je (?:regarde|verifie) (?:ca|le code|dans le code|et je)|je vais (?:le |la |les |l'|vous )*(?:faire|modifier|changer|corriger|ajouter|regarder|verifier|preparer|lire))\b/;
+// Personne ne travaille entre deux messages : « dès que j'ai la liste, je vous l'envoie » n'arrive jamais.
+const WHO = `(?:j'|je |il |elle |ils |elles |on |nous |${AGENTS.map(a => `${plain(a.name)} `).join('|')})`;
+const SAYS_LATER = new RegExp([
+  `\\b${WHO}(?:attends|attend|attendent|attendons) (?!votre |vos |que |qu'|de |d')`,
+  `\\b(?:des|une fois|aussitot) qu(?:e |')${WHO}[^.!?\\n]{0,120}\\b(?:je |j'|il |elle |on |vous aurez |vous recevrez )`,
+  `\\b(?:je |j')[^.!?\\n]{0,120}\\b(?:des|une fois|aussitot) qu(?:e |')${WHO}`,
+  "\\bje (?:vous |te )?(?:reviens|reviendrai) vers\\b|\\b(?:vous|te) tiens au courant\\b",
+  `\\b(?:finalise|finalisent|finalisons|peaufine|peaufinent)\\b|\\b(?:est|sont|encore|toujours|deja) en cours\\b|\\b(?:ca |tout |${WHO})(?:avance|avancent|avancons)\\b`,
+  "\\bje (?:vous |te |lui |leur |l'|la |le |les )*(?:envoie|enverrai|montre|montrerai|transmets|transmettrai|livre|livrerai|prepare|preparerai)\\b[^.!?\\n]{0,80}\\b(?:bientot|plus tard|d'ici|tout a l'heure|ce soir|demain|dans la journee)\\b"
+].join('|'));
+function latePromise(id, out, sends, oral, canSend) {
+  if (sends.length || out.meeting || out.mockup || out.change || out.job || !SAYS_LATER.test(plain(out.text))) return '';
+  const why = "Ta réponse remet du travail à plus tard, mais personne ne travaille entre deux messages : rien n'arrivera, et le patron attendra pour rien.";
+  if (id === 'laila') return `${why} ${canSend ? "Redemande maintenant le résultat lui-même à la bonne personne avec <envoyer>. S'il n'y a rien à demander, d" : 'D'}is au patron ce qui est livré et ce qui ne l'est pas, sans dire que ça avance ni annoncer une suite.`;
+  if (oral) return `${why} Réécris ta réponse avec la balise <travail>, ou sans rien promettre.`;
+  return `${why} Réécris ta réponse en livrant le résultat maintenant : écris-le en entier, ou mets la balise <maquette>${code.ready ? ' ou <modifier>' : ''}. ${canSend ? "S'il te manque l'avis d'un collègue, demande-le tout de suite avec <envoyer>. S'il te manque un détail, choisis-le." : "Tu ne peux plus consulter personne pour cette réponse : ce qui manque, choisis-le toi-même."} S'il n'y a rien à livrer, réponds sans rien annoncer.`;
+}
+
 function brokenPromise(id, out, sends, oral) {
   const t = plain(out.text), fix = "Si tu ne le fais pas maintenant, réécris ta réponse sans l'annoncer.";
   if (sends.length || out.meeting || out.mockup || t.endsWith('?')) return '';
   if (claimsSending(id, out.text)) return "Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi.";
   if (id === 'laila') return '';
+  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
   if (!out.job && SAYS_DRAWING.test(t)) return `Ta réponse annonce une maquette, mais elle ne contient aucune balise <maquette> : le patron ne verra rien. Réécris ta réponse complète avec la balise. ${fix}`;
   if (oral && !out.job && SAYS_JOB.test(t)) return `Ta réponse promet un travail, mais elle ne contient aucune balise <travail> : rien ne se fera. Réécris ta réponse complète avec la balise. ${fix}`;
-  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
   return '';
 }
 
@@ -436,6 +457,14 @@ const withoutTags = raw => raw
   .replace(/<(envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*?<\/\1>/gi, '')
   .replace(/<(?:envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*$/i, '')
   .replace(/<\/?\w*$/, '');
+
+// Un gros fichier : seulement les passages où ce mot apparaît, avec les lignes autour.
+function passagesOf(body, word) {
+  const lines = body.split('\n'), keep = new Set();
+  lines.forEach((l, i) => { if (l.includes(word)) for (let k = Math.max(0, i - 8); k <= Math.min(lines.length - 1, i + 16); k++) keep.add(k); });
+  if (!keep.size) throw new Error(`« ${word} » n'y apparaît pas`);
+  return [...keep].sort((a, b) => a - b).map((k, i, all) => (i && all[i - 1] < k - 1 ? `[…]\n${lines[k]}` : lines[k])).join('\n').slice(0, 24000);
+}
 
 async function readFiles(paths, budget, version, reader) {
   let left = budget;
@@ -448,10 +477,12 @@ async function readFiles(paths, budget, version, reader) {
         if (!shown) throw new Error('aucune maquette dans cette conversation');
         return { path: `maquette « ${shown.mockup.title} »`, body: shown.mockup.html };
       }
-      if (!/^[\w./@-]+$/.test(path) || path.includes('..')) throw new Error('chemin invalide');
-      const res = await fetch(`${REPO_RAW}${version}/${path}`);
+      const [, file, word] = /^([\w./@-]+?)(?:\s*:\s*(.+))?$/.exec(path) || [];
+      if (!file || file.includes('..')) throw new Error('chemin invalide');
+      const res = await fetch(`${REPO_RAW}${version}/${file}`);
       if (!res.ok) throw new Error(res.status === 404 ? "ce fichier n'existe pas" : `erreur ${res.status}`);
-      return { path, body: await res.text() };
+      const body = await res.text();
+      return word ? { path: `${file}, seulement les passages avec « ${word} »`, body: passagesOf(body, word) } : { path, body };
     } catch (e) { return { path, error: e.message }; }
   }));
   const text = parts.map(({ path, body, error }) => {
@@ -517,7 +548,7 @@ async function takeTurn(id, trigger, options) {
     const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
     const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Système] ${why}` }, ...images] : `[Système] ${why}` });
-    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out; // hard : du code à lire ou à corriger, il faut réfléchir
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out, kept = null; // hard : du code à lire ou à corriger. kept : un changement écrit avant une lecture
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
@@ -538,6 +569,7 @@ async function takeTurn(id, trigger, options) {
       if (canSend) sends.push(...out.sends.map(s => ({ ...s, files: filesToSend(id, s, trigger) })));
       approval = out.approval || approval;
 
+      if (out.change?.closed) { kept = joinChanges(kept, out.change); out.change = null; }
       if (out.reads.length && rounds < MAX_READ_ROUNDS) {
         rounds++;
         hard ||= out.reads.some(path => !/^joint\//i.test(path));
@@ -547,12 +579,13 @@ async function takeTurn(id, trigger, options) {
         budget = files.left;
         if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
-        retry(raw, `Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}`, files.images);
+        retry(raw, `Voici les fichiers demandés. ${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ton texte d'avant cette lecture : ta réponse doit être complète." : ''}${kept ? ' Ta balise <modifier> est gardée et partira avec ta réponse : ne la recopie pas, ajoute seulement ce qui manque.' : ''}\n\n${files.text}\n\n=== fin des fichiers ===`, files.images);
         continue;
       }
-      const promise = corrected || !canSend ? '' : brokenPromise(id, out, sends, oral);
+      out.change ||= kept;
+      const promise = corrected >= (live ? 1 : 2) ? '' : (canSend && brokenPromise(id, out, sends, oral)) || latePromise(id, out, sends, oral, canSend);
       if (promise) {
-        corrected = true;
+        corrected++;
         if (live) { spoken = out.text; line.close(withoutTags(raw)); }
         retry(raw, promise);
         continue;
@@ -562,6 +595,7 @@ async function takeTurn(id, trigger, options) {
         const result = code.ready ? await sendChange(id, out.change) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
         if (result.fixable && fixes < MAX_FIXES) {
           fixes++;
+          kept = null;
           hard = true;
           retry(raw, `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
           continue;
@@ -579,8 +613,13 @@ async function takeTurn(id, trigger, options) {
       if (unknown.length) addMessage(id, { info: `⚠️ Personne ne porte ce nom dans l'équipe : ${unknown.join(', ')}` });
     }
     if (change && !out.text) out.text = 'Mon changement est prêt.';
-    if (out.mockup && to === BOSS) {
-      mockup = { ...out.mockup, state: 'dessin', ask: trigger.text || trigger.job || '', ...(trigger.files && { files: trigger.files.map(f => f.id) }) };
+    if (out.mockup && sends.length) { // il consulte un collègue : il dessinera juste après, avec sa réponse, au lieu de dessiner deux fois
+      out.mockup = null;
+      raw = raw.replace(/<maquette\b[\s\S]*?(?:<\/maquette>|$)/gi, '').trim();
+      out.text = out.text.split('\n').map(l => l.split(/(?<=[.!?:])\s+/).filter(s => !/maquette|prototype|aper[cç]u/i.test(s)).join(' ')).join('\n').trim() || `Je demande d'abord à ${nameList(sends.flatMap(s => resolveRecipients(s.to, id).ids))}.`;
+    }
+    if (out.mockup) {
+      mockup = { ...out.mockup, state: 'dessin', ask: trigger.text || trigger.job || chats[id].findLast(m => m.text && m.from !== id)?.text || '', ...(trigger.files && { files: trigger.files.map(f => f.id) }) };
       if (mockup.html) raw = raw.replace(mockup.html, '(la page complète)'); // gardée une seule fois
       out.text ||= 'Je vous dessine ça.';
     }
@@ -600,7 +639,8 @@ async function takeTurn(id, trigger, options) {
       addMessage(id, { info: `⚠️ En réalité, rien n'est parti. Redites à ${nameOf(id)} à qui envoyer le message.` });
     }
     if (out.job && oral) startJob(id, out.job);
-    return { text: out.text, followUp: sends.length ? sendAll(id, sends, { oral, live }) : null };
+    const seen = mockup && to !== BOSS ? ` (La maquette « ${mockup.title} » s'affiche dans ma conversation avec le patron.)` : '';
+    return { text: out.text + seen, followUp: sends.length ? sendAll(id, sends, { oral, live }) : null };
   } catch (error) {
     if (live?.signal.aborted) return live.signal.reason === 'repris' ? cancel() : null; // coupé avant le premier mot : sa question reste
     const m = addMessage(id, { error: `${nameOf(id)} n'a pas pu répondre : ${error.message}.` });
@@ -646,7 +686,7 @@ async function sendAll(from, sends, call) {
     if (!useful.length) return null;
     const trigger = addMessage(from, {
       hidden: true, pending: true,
-      api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\nÉcris maintenant ta réponse au patron en t'appuyant dessus.`
+      api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\n${from === 'laila' ? "Écris maintenant ta réponse au patron : ce qui est livré, et où le voir. Si rien n'est livré, dis-le franchement." : "Termine maintenant ce qu'on t'a demandé, et réponds directement au patron avec le résultat lui-même, pas un point d'avancement. Une maquette ou un changement du code : c'est maintenant, avec la balise. Personne n'enverra rien d'autre plus tard : ce qui manque, choisis-le."}`
     });
     return await speak(from, trigger, { canSend: false, ...(call?.live?.signal.aborted ? {} : call) });
   } finally {
@@ -661,7 +701,7 @@ async function deliver(from, { to, message, back, files }, forBoss, canSend) {
     from, text: message, pending: true, viaLaila: forBoss, ...(files && { files }),
     api: forBoss
       ? `[Message du patron, transmis par Laïla]\n${message}`
-      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Système] Réponds à ${nameOf(from)}, pas au patron, en quelques phrases.`
+      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Système] Réponds à ${nameOf(from)}, pas au patron. Va droit au but et donne-lui maintenant le résultat complet : tu ne pourras rien lui envoyer plus tard. Ce qui manque, choisis-le.`
   });
   const reply = await speak(to, inbox, { to: forBoss ? BOSS : from, canSend });
   line.sent.state = reply ? 'ok' : 'fail';
