@@ -82,6 +82,7 @@ async function propose({ title, files, number }) {
   const branch = open ? open.head.ref : `equipe-${Date.now().toString(36)}`;
   const parent = await headOf(open ? branch : main);
   const tree = [];
+  if (new Set(files.map(f => f.path)).size < files.length) throw problem('le même fichier est donné deux fois : regroupe tous ses passages dans une seule balise <fichier>', 'edition'); // sinon GitHub ne garderait que le dernier
   for (const file of files) tree.push({ path: file.path, mode: '100644', type: 'blob', ...await newContent(file, parent) });
   const base = (await github(`/git/commits/${parent}`)).tree.sha;
   const next = (await github('/git/trees', { method: 'POST', body: { base_tree: base, tree } })).sha;

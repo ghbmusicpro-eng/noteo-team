@@ -25,7 +25,7 @@ const NO_THINKING = {
 };
 
 const ATTEMPT_MS = 110000;       // discuter
-const ATTEMPT_LONG_MS = 230000;  // écrire du code ou une maquette
+const ATTEMPT_LONG_MS = 280000;  // écrire du code ou une maquette : presque tout le temps disponible
 const TOTAL_MS = 285000;         // Vercel coupe à 300 secondes
 
 // Réglages à essayer, du plus économique au plus simple. Si le fournisseur en refuse un, on passe au suivant.
@@ -39,7 +39,8 @@ function variantsFor(name, system, think, list) {
   }
   const cached = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages = forClaude(list);
   const thinking = !think && NO_THINKING[name] ? { thinking: NO_THINKING[name] } : {};
-  return [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
+  const usual = [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
+  return think ? [{ ...usual[0], output_config: { effort: 'medium' } }, ...usual] : usual; // réfléchir à fond prendrait plus de temps que Vercel n'en laisse
 }
 
 // L'API veut une alternance user / assistant qui commence par user.
