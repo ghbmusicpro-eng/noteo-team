@@ -62,6 +62,10 @@ function onePerPath(files) {
   const seen = new Map();
   for (const f of files) {
     const same = seen.get(f.path);
+    if (same?.content !== undefined && f.edits) { // un nouveau fichier, corrigé aussitôt
+      for (const { before, after } of f.edits) same.content = same.content.replace(before, () => after);
+      continue;
+    }
     if (!same?.edits || !f.edits) { seen.set(f.path, f); continue; }
     for (const e of f.edits) { // le même passage redonné : le dernier compte
       const twin = same.edits.find(x => x.before === e.before);
@@ -71,7 +75,7 @@ function onePerPath(files) {
   return [...seen.values()];
 }
 // Un changement écrit en plusieurs fois, entre deux lectures : tout part ensemble.
-const joinChanges = (a, b) => (!a || !b ? a || b : { title: b.title, files: onePerPath([...a.files, ...b.files]), closed: a.closed && b.closed });
+const joinChanges = (a, b) => (!a || !b ? a || b : { title: b.title || a.title, files: onePerPath([...a.files, ...b.files]), closed: a.closed && b.closed });
 
 function parseChange(attrs, body, closed) {
   const files = [...body.replace(/<fichier\b([^>]*?)\/>/gi, '<fichier$1></fichier>').matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
@@ -80,7 +84,7 @@ function parseChange(attrs, body, closed) {
     if (whole) return { path, content: `${inner(whole[1])}\n` };
     return { path, edits: [...text.matchAll(/<avant>([\s\S]*?)<\/avant>\s*<apr[eè]s>([\s\S]*?)<\/apr[eè]s>/gi)].map(([, before, after]) => ({ before: inner(before), after: inner(after) })) };
   });
-  return { title: readAttr(attrs, 'titre') || 'Changement', files: onePerPath(files), closed };
+  return { title: readAttr(attrs, 'titre'), files: onePerPath(files), closed };
 }
 
 const openChange = id => (chats[id] || []).findLast(m => m.change?.state === 'ouvert');
@@ -92,19 +96,31 @@ async function codeVersion(id) {
   catch { return 'HEAD'; }
 }
 
-// Applique le changement. Renvoie { change }, ou { error, fixable } si l'agent peut corriger.
-async function sendChange(id, { title, files, closed }) {
+// Le serveur relit le code comme l'outil d'un développeur (api/verif.js). S'il ne répond pas, le changement part quand même.
+async function codeErrors(files, version) {
+  const code = files.filter(f => !f.base64 && /\.tsx?$/.test(f.path));
+  if (!code.length) return [];
+  try { return (await (await post('/api/code', { action: 'verifier', files: code, version })).json()).errors || []; }
+  catch { return []; }
+}
+
+// Applique le changement. Renvoie { change }, ou { error, fixable } si l'agent peut corriger. broken : le changement est bon à garder, il manque quelque chose.
+// last : dernier essai. Le changement part même avec une erreur, et le patron la voit.
+async function sendChange(id, { title, files, closed }, last) {
+  title ||= 'Changement';
   if (!closed) return { error: 'ta balise <modifier> est coupée, elle n\'a pas de fin. Fais un changement plus petit', fixable: true };
   if (!files.length || files.some(f => !f.path || (f.edits && !f.edits.length))) return { error: 'il manque un <fichier chemin="…">, ou ses parties <avant> et <apres>', fixable: true };
   const before = openChange(id);
   try {
     files = await Promise.all(files.map(async file => (file.joint ? { path: file.path, base64: await bytesForCode(file.joint) } : file)));
     if (files.reduce((n, f) => n + (f.base64?.length || 0), 0) > 4000000) return { error: 'ces fichiers sont trop lourds pour un seul changement : 3 Mo au maximum', fixable: true };
+    const errors = await codeErrors(files, await codeVersion(id));
+    if (errors.length && !last) return { error: errors.join('\n'), broken: true, fixable: true };
     const res = await post('/api/code', { action: 'proposer', title: `${nameOf(id)} : ${title}`, files, number: before?.change.number });
     const data = await res.json();
     if (!res.ok) return { error: data.error, fixable: data.code === 'edition' };
     if (before?.change.number === data.number) { before.change.state = 'suite'; save(id, before); }
-    return { change: { ...data, title, paths: files.map(f => f.path), state: 'ouvert', preview: 'attente', since: Date.now() } };
+    return { change: { ...data, title, paths: files.map(f => f.path), state: 'ouvert', preview: 'attente', since: Date.now(), ...(errors.length && { errors }) } };
   } catch (e) { return { error: e.message || ERROR_TEXT.reseau, fixable: e.fixable }; }
 }
 
@@ -181,7 +197,7 @@ function renderChange(id, m) {
   const buttons = [
     open && c.preview === 'prete' && c.link && `<a class="see" href="${esc(c.link)}" target="_blank" rel="noopener">Voir la version test</a>`,
     open && c.preview === 'prete' && button('valider', 'Valider', 'yes'),
-    open && c.preview === 'ratee' && button('corriger', `Demander à ${esc(nameOf(id))} de corriger`, 'yes'),
+    open && (c.preview === 'ratee' || c.errors) && button('corriger', `Demander à ${esc(nameOf(id))} de corriger`, 'yes'),
     open && c.preview === 'perdue' && button('verifier', 'Vérifier encore'),
     open && button('refuser', 'Refuser'),
     c.state === 'valide' && button('annuler', 'Revenir en arrière')
@@ -190,6 +206,7 @@ function renderChange(id, m) {
     <strong>${esc(c.title)}</strong>
     <span class="files">${c.paths.map(esc).join(', ')} · <a href="${esc(c.url)}/files" target="_blank" rel="noopener">voir le code</a></span>
     <span>${c.busy ? '⏳ Un instant…' : CHANGE_TEXT[open ? c.preview : c.state]}</span>
+    ${open && c.errors ? '<span class="wrong">⚠️ À la relecture, il reste une erreur dans ce code. Faites-la corriger avant de valider.</span>' : ''}
     ${c.error ? `<span class="wrong">⚠️ ${esc(c.error)}.</span>` : ''}
     ${buttons ? `<div class="buttons">${buttons}</div>` : ''}</div>`;
 }
@@ -198,13 +215,13 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-change]');
   if (!b) return;
   const id = b.dataset.of, m = chats[id].find(x => x.key === b.dataset.key);
-  if (b.dataset.change === 'corriger') { if (byId('codeBox').open) { byId('codeBox').close(); freeLayer(); } selectAgent(id); bossSays(id, `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
+  if (b.dataset.change === 'corriger') { if (byId('codeBox').open) { byId('codeBox').close(); freeLayer(); } selectAgent(id); bossSays(id, m.change.errors ? `Il reste une erreur dans « ${m.change.title} ». Corrigez-la, s'il vous plaît.\n${m.change.errors.join('\n')}` : `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
   else if (b.dataset.change === 'verifier') { m.change.preview = 'attente'; m.change.since = Date.now(); changed(id, m); watchChange(id, m); }
   else decideChange(id, m, b.dataset.change);
 });
 
 // Ce que l'agent apprend de la décision, à sa prochaine réponse.
-const changeNews = c => `[Système] Ton changement « ${c.title} » : ${{
+const changeNews = c => `[Application] Ton changement « ${c.title} » : ${{
   ouvert: { attente: "il est appliqué sur une version test, qui se prépare.", prete: "il est sur une version test. Le patron n'a pas encore décidé.", ratee: 'la version test ne se construit pas : il y a une erreur dans ton code.', perdue: "il est appliqué, mais la version test n'arrive pas." }[c.preview],
   valide: 'le patron a validé, il est dans le vrai code.', refuse: "le patron a refusé, le vrai code n'a pas changé.",
   annule: "le patron est revenu en arrière, il n'est plus dans le vrai code.", suite: 'tu l\'as complété ensuite.'

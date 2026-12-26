@@ -44,7 +44,7 @@ async function drawMockup(id, m) {
         const { html, why } = readMockup(raw, old);
         if (!html && attempt > 1) throw new Error(why);
         if (html) k.html = html;
-        else messages.push({ role: 'assistant', content: raw.slice(0, 2000) }, { role: 'user', content: `[Système] Ta réponse n'est pas utilisable : ${why}. Écris la page complète, plus courte, de <!DOCTYPE html> à </html>.` });
+        else messages.push({ role: 'assistant', content: raw.slice(0, 2000) }, { role: 'user', content: `[Application] Ta réponse n'est pas utilisable : ${why}. Écris la page complète, plus courte, de <!DOCTYPE html> à </html>.` });
       }
     }
     Object.assign(k, { state: 'prete', css });
@@ -70,7 +70,7 @@ function mockupRequest(k, old) {
 }
 
 // Ce que l'agent sait de sa maquette, à sa prochaine réponse.
-const mockupNews = k => `[Système] Ta maquette « ${k.title} » ${k.state === 'prete' ? 'est affichée dans la conversation, le patron peut la voir et l\'essayer.' : k.state === 'dessin' ? 'se dessine en ce moment.' : "n'a pas pu être dessinée : le patron ne l'a pas vue."}`;
+const mockupNews = k => `[Application] Ta maquette « ${k.title} » ${k.state === 'prete' ? 'est affichée dans la conversation, le patron peut la voir et l\'essayer.' : k.state === 'dessin' ? 'se dessine en ce moment.' : "n'a pas pu être dessinée : le patron ne l'a pas vue."}`;
 
 // La page complète, ou seulement les passages qui changent dans la maquette actuelle.
 function readMockup(raw, old) {
