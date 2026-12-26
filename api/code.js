@@ -2,11 +2,13 @@
 // Chaque changement vit sur une copie à part (une branche et une « pull request ») : le vrai code ne bouge que si le patron valide.
 //   GET                                               -> { ready, missing, locked, open }
 //   POST { action: 'tete', number }                   -> { sha }  version du code à lire
+//   POST { action: 'verifier', files, version }       -> { errors }  relecture du code avant l'envoi (voir verif.js)
 //   POST { action: 'proposer', title, files, number } -> { number, sha, url }  number : changement déjà ouvert à compléter
 //   POST { action: 'etat', number }                   -> { state, sha, preview, link }
 //   POST { action: 'valider' | 'refuser' | 'annuler', number } -> { state }
 // Il faut deux variables sur Vercel : GITHUB_TOKEN (la clé GitHub) et MOT_DE_PASSE (le site est public).
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { verify } from './verif.js';
 
 const REPO = process.env.GITHUB_REPO || 'ghbmusicpro-eng/project-noteo';
 const GITHUB = process.env.GITHUB_API || 'https://api.github.com';
@@ -54,13 +56,11 @@ async function fileAt(path, sha) {
   catch (e) { if (e.status === 404) return null; throw e; }
 }
 
-async function newContent({ path, content, edits, base64 }, sha) {
-  if (!/^[\w@.-]+(\/[\w@.-]+)*$/.test(path) || path.includes('..') || path.startsWith('.github/')) throw problem(`le chemin « ${path} » n'est pas autorisé`, 'edition');
-  if (base64) return { sha: (await github('/git/blobs', { method: 'POST', body: { content: base64, encoding: 'base64' } })).sha }; // une image, un son…
-  const old = await fileAt(path, sha);
+// Le nouveau texte d'un fichier. old : son texte actuel, null s'il n'existe pas.
+function edited({ path, content, edits }, old) {
   if (content !== undefined) {
     if (old !== null) throw problem(`${path} existe déjà : modifie-le avec <avant> et <apres>`, 'edition');
-    return { content };
+    return content;
   }
   if (old === null) throw problem(`${path} n'existe pas`, 'edition');
   let text = old.replace(/\r\n/g, '\n');
@@ -72,7 +72,14 @@ async function newContent({ path, content, edits, base64 }, sha) {
       ? `dans ${path}, le passage ${where} apparaît ${parts.length - 1} fois : ajoute les lignes autour pour qu'il soit unique`
       : `dans ${path}, le passage ${where} est introuvable : recopie-le exactement comme dans le fichier`, 'edition');
   }
-  return { content: old.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text };
+  return old.includes('\r\n') ? text.replace(/\n/g, '\r\n') : text;
+}
+
+async function newContent(file, sha) {
+  const { path, base64 } = file;
+  if (!/^[\w@.-]+(\/[\w@.-]+)*$/.test(path) || path.includes('..') || path.startsWith('.github/')) throw problem(`le chemin « ${path} » n'est pas autorisé`, 'edition');
+  if (base64) return { sha: (await github('/git/blobs', { method: 'POST', body: { content: base64, encoding: 'base64' } })).sha }; // une image, un son…
+  return { content: edited(file, await fileAt(path, sha)) };
 }
 
 async function propose({ title, files, number }) {
@@ -159,6 +166,10 @@ export default async function handler(req, res) {
   const open = allowed(req);
   if (req.method === 'GET') return res.status(200).json({ ready: open && !missing.length, missing, locked: Boolean(process.env.MOT_DE_PASSE), open });
   if (!open) { await wait(600); return res.status(401).json({ error: 'mot de passe incorrect', code: 'acces' }); }
+  if (req.body?.action === 'verifier') { // si la relecture ne peut pas se faire, le changement part quand même
+    try { return res.status(200).json({ errors: await verify(req.body.files, req.body.version, edited) }); }
+    catch (e) { console.error('relecture impossible :', e.message); return res.status(200).json({ errors: [] }); }
+  }
   if (missing.length) return res.status(503).json({ error: `il manque ${missing.join(' et ')} sur Vercel`, code: 'reglage' });
 
   const { action, title, files, number } = req.body || {};
