@@ -43,7 +43,10 @@
   <div class="chat-area" id="chatArea" hidden>
    <header class="chat-header" id="chatHeader"></header>
    <div class="chat-messages" id="chatMessages"></div>
+   <div class="tray" id="tray" hidden></div>
    <div class="composer">
+    <button type="button" class="add-btn" id="addBtn" aria-haspopup="true" aria-expanded="false" aria-label="Joindre des fichiers" title="Joindre des fichiers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.2l-8.3 8.3a5.2 5.2 0 0 1-7.4-7.4l8.6-8.6a3.5 3.5 0 0 1 4.9 4.9l-8.5 8.5a1.7 1.7 0 0 1-2.5-2.5l7.7-7.6"/></svg></button>
+    <div class="menu" id="addMenu" hidden><button type="button" data-add="fichiers">Des fichiers</button><button type="button" data-add="dossier">Un dossier</button></div>
     <textarea class="chat-input" id="chatInput" placeholder="Écrivez un message" rows="1" aria-label="Votre message"></textarea>
     <button type="button" class="mic-btn" id="micBtn" aria-label="Dicter le message"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="2.5" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3.5"/></svg></button>
     <button type="button" class="send-btn" id="sendBtn" aria-label="Envoyer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h15M13 6l6 6-6 6"/></svg></button>
@@ -72,7 +75,8 @@
   <div class="tiles" id="roomPeople"></div>
   <aside class="room-chat" id="roomChat" hidden>
    <div class="room-log" id="roomLog"></div>
-   <form class="room-bar" id="roomForm"><input id="roomInput" placeholder="Écrivez ici…" autocomplete="off" aria-label="Votre message"><button type="submit" id="roomSend">Envoyer</button></form>
+   <div class="tray" id="roomTray" hidden></div>
+   <form class="room-bar" id="roomForm"><button type="button" class="add-btn" id="roomAdd" aria-haspopup="true" aria-expanded="false" aria-label="Joindre des fichiers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.2l-8.3 8.3a5.2 5.2 0 0 1-7.4-7.4l8.6-8.6a3.5 3.5 0 0 1 4.9 4.9l-8.5 8.5a1.7 1.7 0 0 1-2.5-2.5l7.7-7.6"/></svg></button><div class="menu" id="roomAddMenu" hidden><button type="button" data-add="fichiers">Des fichiers</button><button type="button" data-add="dossier">Un dossier</button></div><input id="roomInput" placeholder="Écrivez ici…" autocomplete="off" aria-label="Votre message"><button type="submit" id="roomSend">Envoyer</button></form>
   </aside>
  </div>
  <p class="hint" id="roomNote" hidden></p>
@@ -100,6 +104,10 @@
   <button type="button" class="close" id="mockClose" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
  <div class="mock-stage" id="mockStage"></div>
 </dialog>
+<dialog class="view" id="view" aria-labelledby="viewTitle" tabindex="-1">
+ <header><h2 id="viewTitle"></h2><button type="button" class="close" id="viewSave" aria-label="Récupérer ce fichier" title="Récupérer ce fichier"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></button><button type="button" class="close" id="viewClose" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+ <div class="view-body" id="viewBody"></div>
+</dialog>
 <dialog class="panel" id="syncBox" aria-labelledby="syncTitle" tabindex="-1">
  <header><h2 id="syncTitle">Synchro</h2><button type="button" class="close" id="syncClose" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
  <div id="syncBody"></div>
@@ -119,6 +127,7 @@
 <script src="/voice.js"></script>
 <script src="/logic.js"></script>
 <script src="/changes.js"></script>
+<script src="/files.js"></script>
 <script src="/mockups.js"></script>
 <script src="/room.js"></script>
 <script src="/sync.js"></script>

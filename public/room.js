@@ -61,6 +61,8 @@ function startRoom(ids, topic = '') {
     + `<div class="tile me" data-seat="${BOSS}"><div class="face"><span class="avatar avatar-initials">V</span><span class="muted-mark">${ICONS.micOff}</span></div><span class="name">Vous</span></div>`;
   byId('roomLog').innerHTML = '';
   byId('roomInput').value = '';
+  trays.salon = [];
+  paintTray('salon');
   showChat(false);
   byId('room').showModal();
   openLayer(stayInRoom);
@@ -133,14 +135,15 @@ function lightMe() {
 }
 
 // Une ligne de la discussion écrite. Le texte peut grandir pendant que l'agent parle.
-function addLine(who, text) {
-  const line = { who, text };
+function addLine(who, text, files) {
+  const line = { who, text, ...(files?.length && { files }) };
   room.log.push(line);
   if (who === 'system') return line;
   line.el = document.createElement('div');
   line.el.className = `line${who === BOSS ? ' me' : ''}`;
-  line.el.innerHTML = `<strong>${who === BOSS ? 'Vous' : esc(nameOf(who))}</strong><div class="txt"></div>`;
+  line.el.innerHTML = `<strong>${who === BOSS ? 'Vous' : esc(nameOf(who))}</strong><div class="txt"></div>${renderFiles(files)}`;
   byId('roomLog').append(line.el);
+  showFiles(line.el);
   setLine(line, text);
   return line;
 }
@@ -159,7 +162,7 @@ function dropLine(line) {
 
 // Une réunion s'enregistre toute seule, au fur et à mesure, dans la conversation de Laïla. Un appel, dans celle de l'agent.
 function saveMeeting(r) {
-  const log = r.log.filter(l => l.who !== 'system').map(({ who, text }) => ({ who, text }));
+  const log = r.log.filter(l => l.who !== 'system').map(({ who, text, files }) => ({ who, text, ...(files && { files }) }));
   if (!r.meeting || !log.length) return;
   r.record ||= addMessage('laila', { meeting: { ids: r.ids, topic: r.topic, log } });
   r.record.meeting.log = log;
@@ -316,10 +319,10 @@ function yourTurn(note = '') {
   sayLate();
 }
 
-async function roomSay(text) {
+async function roomSay(text, files = []) {
   const r = room;
   text = text.trim();
-  if (!r || !text || r.state === 'thinking') return;
+  if (!r || !(text || files.length) || r.state === 'thinking') return;
   clearTimeout(r.pause);
   if (r.state === 'speaking') {
     r.cut = r.saying;
@@ -327,11 +330,12 @@ async function roomSay(text) {
     stopSpeaking();
   }
   r.sent = text;
-  const turn = newTurn(addLine(BOSS, text));
+  const turn = newTurn(addLine(BOSS, text, files));
+  if (files.length) shareDue = true;
   saveMeeting(r);
   setRoomState('thinking');
   if (r.meeting) return meetingRound(turn);
-  const answer = await bossSays(r.ids[0], text, { oral: true, live: turn, cut: turn.cut });
+  const answer = await bossSays(r.ids[0], text, { oral: true, live: turn, cut: turn.cut, files });
   turn.lines.forEach(l => l.close()); // en cas de panne, rien ne reste en attente
   await r.voice;
   if (room === r && r.turn === turn) yourTurn(answer === null ? `${nameOf(r.ids[0])} n'a pas pu répondre. Vous pouvez répéter.` : '');
@@ -359,8 +363,8 @@ async function sayLate() {
 }
 
 // === RÉUNION ===
-const asScript = ({ who, text }) => who === 'system' ? { role: 'user', content: `[Système] ${text}` }
-  : who === BOSS ? { role: 'user', content: `[Message du patron]\n${text}` }
+const asScript = ({ who, text, files }) => who === 'system' ? { role: 'user', content: `[Système] ${text}` }
+  : who === BOSS ? { role: 'user', content: `[Message du patron]\n${text || '(sans texte, seulement des fichiers)'}`, files }
   : { role: 'assistant', content: `<parle qui="${who}">${text}</parle>` };
 
 // Lit le script pendant qu'il s'écrit : la dernière prise de parole peut être incomplète (over: false).
@@ -382,7 +386,7 @@ async function meetingRound(turn) {
   const sync = (raw, end) => parseScript(raw, r.ids, end).forEach(({ who, text, over }, i) => (lines[i] || turn.open(who)).feed(text, over));
   let note = '';
   try {
-    const messages = r.log.slice(-60).map(asScript);
+    const messages = await withFiles(r.log.slice(-60).map(asScript), { images: 6, chars: 40000 });
     const raw = await askModel({ model: SONNET, system: meetingPrompt(r.ids, r.topic), messages, think: false }, { signal: turn.signal, onText: sync });
     sync(raw, true);
     if (!lines.length) throw new Error(ERROR_TEXT.vide);
@@ -422,14 +426,15 @@ async function writeMinutes(r, length) {
   selectAgent('laila');
   setWorking('laila', 1);
   try {
-    const script = r.log.filter(l => l.who !== 'system').map(l => `${l.who === BOSS ? 'Patron' : nameOf(l.who)} : ${l.text}`).join('\n');
+    const script = r.log.filter(l => l.who !== 'system').map(l => `${l.who === BOSS ? 'Patron' : nameOf(l.who)} ${l.files ? ` (montre ${l.files.map(f => f.name).join(', ')})` : ''} : ${l.text}`).join('\n');
+    const shown = [...new Set(r.log.flatMap(l => l.files || []))].map(f => `${nickOf(f)} (${forAgent(f)})`).join(', ');
     const minutes = await askModel({ model: SONNET, system: MINUTES, messages: [{ role: 'user', content: `Participants : ${nameList(r.ids)}\nSujet : ${r.topic || 'libre'}\n\n${script}` }], think: false });
     const text = `Compte rendu de la réunion avec ${nameList(r.ids)} (${length})${r.topic ? ` : ${r.topic}` : ''}\n\n${minutes}`;
     addMessage('laila', { from: 'laila', to: BOSS, text });
     notifyBoss('laila', minutes, 'Compte rendu de la réunion');
     for (const id of r.ids) {
       if (id === 'laila') continue;
-      addMessage(id, { info: `👥 Réunion avec ${nameList(r.ids.filter(x => x !== id))}`, api: `[Système] Tu as participé à une réunion avec le patron et ${nameList(r.ids.filter(x => x !== id))}. Compte rendu :\n${minutes}` });
+      addMessage(id, { info: `👥 Réunion avec ${nameList(r.ids.filter(x => x !== id))}`, api: `[Système] Tu as participé à une réunion avec le patron et ${nameList(r.ids.filter(x => x !== id))}. Compte rendu :\n${minutes}${shown ? `\nFichiers montrés : ${shown}. Pour en ouvrir un : <lire>son nom</lire>` : ''}` });
     }
   } catch (e) {
     const m = addMessage('laila', { error: `Le compte rendu n'a pas pu être écrit : ${e.message}.` });
@@ -484,11 +489,15 @@ byId('meetBtn').addEventListener('click', openSetup);
 // === BOUTONS DE L'APPEL ===
 byId('roomForm').addEventListener('submit', e => {
   e.preventDefault();
-  if (room.state === 'thinking') return;
-  const text = byId('roomInput').value;
-  byId('roomInput').value = '';
-  roomSay(text);
+  sendInRoom();
 });
+function sendInRoom() {
+  if (!room || room.state === 'thinking') return;
+  const files = takeTray('salon', sendInRoom), text = byId('roomInput').value;
+  if (!files) return;
+  byId('roomInput').value = '';
+  roomSay(text, files);
+}
 byId('roomPeople').addEventListener('click', e => { if (e.target.closest('.tile.talking:not(.me)')) interrupt(); });
 byId('roomCut').addEventListener('click', interrupt);
 byId('roomGo').addEventListener('click', () => cueTeam('Le patron vous écoute. Continuez la discussion entre vous.'));

@@ -100,26 +100,27 @@ async function unlockCode(code) {
 
 const through = async (bytes, stream) => new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
 
-async function seal(text) {
+async function lockBytes(bytes) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, sync.key, await through(text, new CompressionStream('gzip'))));
+  const body = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, sync.key, bytes));
   let out = String.fromCharCode(...iv);
   for (let i = 0; i < body.length; i += 32768) out += String.fromCharCode(...body.subarray(i, i + 32768));
   return btoa(out);
 }
 
-async function unseal(sealed) {
+async function unlockBytes(sealed) {
   const all = Uint8Array.from(atob(sealed), c => c.charCodeAt(0));
-  const body = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.subarray(0, 12) }, sync.key, all.subarray(12));
-  return JSON.parse(new TextDecoder().decode(await through(body, new DecompressionStream('gzip'))));
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.subarray(0, 12) }, sync.key, all.subarray(12));
 }
+const seal = async text => lockBytes(await through(text, new CompressionStream('gzip')));
+const unseal = async sealed => JSON.parse(new TextDecoder().decode(await through(await unlockBytes(sealed), new DecompressionStream('gzip'))));
 
 // === PARLER AU SERVEUR ===
 const syncFailure = (code, status) => Object.assign(new Error(code), { code, status });
-async function askSync(action, more = {}) {
+async function askSync(action, more = {}, patience = 45000) {
   const res = await fetch('/api/sync', {
     method: 'POST', headers: { 'Content-Type': 'application/json', ...keyHeader() },
-    body: JSON.stringify({ action, id: sync.id, ...more }), signal: AbortSignal.timeout(45000)
+    body: JSON.stringify({ action, id: sync.id, ...more }), signal: AbortSignal.timeout(patience)
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || data.ready === false) throw syncFailure(data.code || 'panne', res.status);
@@ -186,7 +187,7 @@ function reachPacket(n) {
 function vaultGap() {
   if (Date.now() < sync.closed) return Infinity;
   const before = Math.max(0, ...Object.entries(sync.days).filter(([day]) => day <= syncDay() - 30).map(([, n]) => n));
-  const month = sync.n - before;
+  const month = sync.n - before + fileUse().writes; // les fichiers joints comptent aussi
   const minutes = month < 1000 ? 10 : month < 1400 ? 30 : month < 1700 ? 120 : month < 1850 ? 720 : Infinity;
   return Math.min(minutes, sync.misses > 2 ? 3 : Infinity) * SYNC_MINUTE; // relais en panne : le coffre passe plus souvent
 }
@@ -364,6 +365,7 @@ async function beatSync() {
     const quiet = Date.now() - sync.probed > SYNC_MINUTE, sonder = !sync.probed || (news.n === null && quiet);
     if (Date.now() > sync.closed && (sonder || (news.n > sync.n && quiet)) && !(await readVault({ sonder }))) sync.probed = Date.now();
     if (vaultWait() <= 0) await fillVault();
+    shareFiles(); // sans attendre : un gros fichier ne doit pas retarder les messages
     Object.assign(sync, { failures: 0, refusals: 0, trouble: Date.now() < sync.closed ? 'limite' : '' });
   } catch (e) {
     if (e.code === 'limite') Object.assign(sync, { closed: Date.now() + 6 * 60 * SYNC_MINUTE, trouble: 'limite' });
@@ -421,6 +423,7 @@ async function enrolDevice(code, keys) {
   outbox.clear();
   gone.clear();
   known.clear();
+  shareDue = true;
   for (const [agent, list] of Object.entries(chats)) {
     for (const m of list) {
       known.set(m.key, m);

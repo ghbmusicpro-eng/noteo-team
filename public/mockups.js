@@ -37,7 +37,8 @@ async function drawMockup(id, m) {
   try {
     k.css = await noteoTheme();
     if (!k.html) {
-      const messages = [{ role: 'user', content: mockupRequest(k, old) }], request = { model: SONNET, system: mockupPrompt(id, k.css, Boolean(old)), messages, think: false, long: true };
+      const files = (k.files || []).map(id => everyFile().get(id)).filter(f => f && ['image', 'pdf', 'video'].includes(f.kind)); // l'image dont le patron veut s'inspirer
+      const messages = await withFiles([{ role: 'user', content: mockupRequest(k, old), files }], { images: 6 }), request = { model: SONNET, system: mockupPrompt(id, k.css, Boolean(old)), messages, think: false, long: true };
       for (let attempt = 1; !k.html; attempt++) {
         const raw = await askModel(request, { onText: () => {} });
         const { html, why } = readMockup(raw, old);
@@ -93,12 +94,27 @@ const FRAME_SCRIPT = `addEventListener('error',e=>{if(e.target!==window&&e.targe
 addEventListener('click',e=>{const a=e.target.closest&&e.target.closest('a');if(!a)return;e.preventDefault();const to=a.getAttribute('href')||'';if(to[0]==='#'&&to[1]){const el=document.getElementById(to.slice(1));if(el)el.scrollIntoView({behavior:'smooth'})}},true);
 addEventListener('keydown',e=>{if(e.key==='Escape')parent.postMessage({fermer:true},'*')})`;
 
+// Une image du patron (src="joint/abc-logo.png") est mise dans la page au moment de l'afficher.
+async function withJointImages(html) {
+  for (const name of new Set(html.match(/joint\/[\w.-]+\w/g))) {
+    try {
+      const { f } = parseJoint(name), url = await (await readers()).dataUrl(new Blob([await bytesOf(f)], { type: f.type }), 1200);
+      html = html.replaceAll(name, url);
+    } catch { /* image absente : elle reste cachée */ }
+  }
+  return html;
+}
+
 function mockupFrame(m) {
   const frame = document.createElement('iframe'), { html, css, title } = m.mockup;
+  const show = page => {
+    frame.srcdoc = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_RULES}"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${NOTEO_SITE}"><script>${FRAME_SCRIPT}</script><style>${css || ''}</style>${page.replace(/<!doctype[^>]*>/i, '')}`;
+  };
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.title = title;
   frame.dataset.frameOf = m.key;
-  frame.srcdoc = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_RULES}"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${NOTEO_SITE}"><script>${FRAME_SCRIPT}</script><style>${css || ''}</style>${html.replace(/<!doctype[^>]*>/i, '')}`;
+  if (/joint\/\w/.test(html)) withJointImages(html).then(show);
+  else show(html);
   return frame;
 }
 
