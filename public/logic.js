@@ -26,7 +26,7 @@ const AGENT_MODELS = {
 // Garde-fous de dépense
 const MAX_PARALLEL = 5;        // appels en même temps
 const MAX_HISTORY = 20;        // messages relus à chaque réponse
-const MAX_READ_ROUNDS = 3;     // allers-retours de lecture par réponse
+const MAX_READ_ROUNDS = 5;     // allers-retours de lecture par réponse
 const MAX_FIXES = 2;           // corrections d'un changement de code qui ne s'applique pas
 const MAX_FILES = 4;           // fichiers par lecture
 const MAX_READ_CHARS = 100000; // caractères de code lus par réponse
@@ -249,8 +249,10 @@ const ERROR_TEXT = {
   reseau: 'la connexion a été coupée'
 };
 
-const callModel = (id, messages, think, oral, live) => {
-  const request = { model: think ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think };
+// hard : il a du code à lire ou à écrire. On lui laisse la place d'une longue réponse. La réflexion préalable du modèle, elle, prenait
+// trois à cinq minutes par réponse, pour un résultat équivalent.
+const callModel = (id, messages, hard, oral, live) => {
+  const request = { model: hard ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think: false, long: hard };
   return live?.fast ? askFastest(request, live) : askModel(request, live);
 };
 
@@ -456,6 +458,14 @@ const withoutTags = raw => raw
   .replace(/<(?:envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*$/i, '')
   .replace(/<\/?\w*$/, '');
 
+// Un gros fichier : seulement les passages où ce mot apparaît, avec les lignes autour.
+function passagesOf(body, word) {
+  const lines = body.split('\n'), keep = new Set();
+  lines.forEach((l, i) => { if (l.includes(word)) for (let k = Math.max(0, i - 8); k <= Math.min(lines.length - 1, i + 16); k++) keep.add(k); });
+  if (!keep.size) throw new Error(`« ${word} » n'y apparaît pas`);
+  return [...keep].sort((a, b) => a - b).map((k, i, all) => (i && all[i - 1] < k - 1 ? `[…]\n${lines[k]}` : lines[k])).join('\n').slice(0, 24000);
+}
+
 async function readFiles(paths, budget, version, reader) {
   let left = budget;
   const parts = await Promise.all(paths.map(async path => {
@@ -467,10 +477,12 @@ async function readFiles(paths, budget, version, reader) {
         if (!shown) throw new Error('aucune maquette dans cette conversation');
         return { path: `maquette « ${shown.mockup.title} »`, body: shown.mockup.html };
       }
-      if (!/^[\w./@-]+$/.test(path) || path.includes('..')) throw new Error('chemin invalide');
-      const res = await fetch(`${REPO_RAW}${version}/${path}`);
+      const [, file, word] = /^([\w./@-]+?)(?:\s*:\s*(.+))?$/.exec(path) || [];
+      if (!file || file.includes('..')) throw new Error('chemin invalide');
+      const res = await fetch(`${REPO_RAW}${version}/${file}`);
       if (!res.ok) throw new Error(res.status === 404 ? "ce fichier n'existe pas" : `erreur ${res.status}`);
-      return { path, body: await res.text() };
+      const body = await res.text();
+      return word ? { path: `${file}, seulement les passages avec « ${word} »`, body: passagesOf(body, word) } : { path, body };
     } catch (e) { return { path, error: e.message }; }
   }));
   const text = parts.map(({ path, body, error }) => {
@@ -536,7 +548,7 @@ async function takeTurn(id, trigger, options) {
     const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
     const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Système] ${why}` }, ...images] : `[Système] ${why}` });
-    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out; // hard : du code à lire ou à corriger, il faut réfléchir
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out; // hard : du code à lire ou à corriger
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
@@ -566,7 +578,7 @@ async function takeTurn(id, trigger, options) {
         budget = files.left;
         if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
-        retry(raw, `Voici les fichiers demandés.\n\n${files.text}\n\n${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ce que tu as écrit avant cette lecture : ta réponse doit être complète." : ''}`, files.images);
+        retry(raw, `Voici les fichiers demandés. ${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ce que tu as écrit avant cette lecture : ta réponse doit être complète." : ''}\n\n${files.text}\n\n=== fin des fichiers ===`, files.images);
         continue;
       }
       const promise = corrected >= (live ? 1 : 2) ? '' : (canSend && brokenPromise(id, out, sends, oral)) || latePromise(id, out, sends, oral, canSend);
