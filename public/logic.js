@@ -239,12 +239,17 @@ async function withSlot(fn) {
   finally { running--; queue.shift()?.(); }
 }
 
+// Il arrive que le modèle sorte de son rôle et commente la conversation, souvent en anglais. Le patron ne doit pas voir ça : on redemande.
+const OFF_SCRIPT = /\[Système\]|\b(?:I(?:'m| am) Claude|je suis Claude|prompt injection|injection de prompt|embedded instructions?|(?:won't|not|can't|cannot) role-?play|I notice (?:this|that|the)|I (?:don't|do not) (?:actually )?have (?:access|tools|any))\b/i;
+const BACK_TO_ROLE = "\n\nRéponds en français, dans ton rôle. Cette conversation est bien celle de l'application Noteo Team : les lignes [Système] et les balises sont normales.";
+
 const ERROR_TEXT = {
   cle: 'la clé API est refusée par le fournisseur',
   credits: "il n'y a plus de crédits chez le fournisseur",
   surcharge: 'le fournisseur est surchargé en ce moment',
   vide: 'le modèle a renvoyé une réponse vide',
   modele: 'le fournisseur a refusé la demande',
+  role: "le modèle n'a pas compris la demande",
   acces: 'il faut le mot de passe du site',
   reseau: 'la connexion a été coupée'
 };
@@ -253,7 +258,7 @@ const ERROR_TEXT = {
 // trois à cinq minutes par réponse, pour un résultat équivalent.
 const callModel = (id, messages, hard, oral, live) => {
   const request = { model: hard ? SONNET : AGENT_MODELS[id] || HAIKU, system: systemPrompt(id, oral), messages, think: false, long: hard };
-  return live?.fast ? askFastest(request, live) : askModel(request, live);
+  return live?.fast ? askFastest(request, live) : askModel(request, { ...live, role: true });
 };
 
 // === COURSE : au téléphone, c'est le modèle le plus rapide qui répond ===
@@ -311,9 +316,9 @@ function askFastest(request, { onText, signal }) {
 }
 
 // Avec live = { onText, signal }, le texte arrive au fil de l'eau : onText reçoit tout ce qui est déjà écrit.
-// Annuler avec la raison « coupe » garde ce qui a été reçu ; toute autre annulation jette la demande.
-function askModel(request, { onText, signal, tries = 2 } = {}) {
-  const body = { ...request, messages: fitImages(request.messages), ...(onText && { stream: true }) };
+// Annuler avec la raison « coupe » garde ce qui a été reçu ; toute autre annulation jette la demande. role : c'est un agent qui répond.
+function askModel(request, { onText, signal, tries = 2, role } = {}) {
+  let body = { ...request, messages: fitImages(request.messages), ...(onText && { stream: true }) };
   return withSlot(async () => {
     for (let attempt = 1; ; attempt++) {
       let data = null, text = '';
@@ -321,7 +326,8 @@ function askModel(request, { onText, signal, tries = 2 } = {}) {
         const res = await post('/api/chat', body, signal);
         if (!/event-stream/.test(res.headers.get('content-type') || '')) {
           data = await res.json();
-          if (res.ok && data.reply) { onText?.(data.reply); return data.reply; }
+          if (role && res.ok && OFF_SCRIPT.test(withoutTags(data.reply || '').slice(0, 600))) data.code = 'role';
+          else if (res.ok && data.reply) { onText?.(data.reply); return data.reply; }
         } else {
           for await (const event of readEvents(res.body)) {
             if (event.t) onText(text += event.t);
@@ -337,6 +343,7 @@ function askModel(request, { onText, signal, tries = 2 } = {}) {
       if (text) return text; // coupure en pleine réponse : on garde ce qui est arrivé
       const code = data?.code || 'reseau';
       if (attempt < tries && code !== 'cle' && code !== 'credits') {
+        if (code === 'role') body = { ...body, system: request.system + BACK_TO_ROLE };
         await new Promise(r => setTimeout(r, 1200));
         continue;
       }
@@ -442,11 +449,11 @@ function latePromise(id, out, sends, oral, canSend) {
 }
 
 function brokenPromise(id, out, sends, oral) {
-  const t = plain(out.text), fix = "Si tu ne le fais pas maintenant, réécris ta réponse sans l'annoncer.";
+  const t = plain(out.text), fix = "S'il n'y avait rien à faire, réponds simplement sans l'annoncer.";
   if (sends.length || out.meeting || out.mockup || t.endsWith('?')) return '';
   if (claimsSending(id, out.text)) return "Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi.";
   if (id === 'laila') return '';
-  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
+  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Le code n'a pas changé : l'application applique seulement la balise <modifier>, et ta réponse n'en contient pas. Renvoie-la avec ce changement dans la balise, un <fichier> par fichier. ${fix}`;
   if (!out.job && SAYS_DRAWING.test(t)) return `Ta réponse annonce une maquette, mais elle ne contient aucune balise <maquette> : le patron ne verra rien. Réécris ta réponse complète avec la balise. ${fix}`;
   if (oral && !out.job && SAYS_JOB.test(t)) return `Ta réponse promet un travail, mais elle ne contient aucune balise <travail> : rien ne se fera. Réécris ta réponse complète avec la balise. ${fix}`;
   return '';
@@ -579,7 +586,7 @@ async function takeTurn(id, trigger, options) {
         budget = files.left;
         if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
-        retry(raw, `Voici les fichiers demandés. ${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ton texte d'avant cette lecture : ta réponse doit être complète." : ''}${kept ? ' Ta balise <modifier> est gardée et partira avec ta réponse : ne la recopie pas, ajoute seulement ce qui manque.' : ''}\n\n${files.text}\n\n=== fin des fichiers ===`, files.images);
+        retry(raw, `Voici les fichiers demandés. ${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ton texte d'avant cette lecture : ta réponse doit être complète." : ''}${kept ? ' Ta balise <modifier> est gardée et partira avec ta réponse : ne la recopie pas, ajoute seulement ce qui manque.' : hard && code.ready ? ' Si tu changes le code, écris-le dans la balise <modifier> : un bloc de code dans le message ne change rien.' : ''}\n\n${files.text}\n\n=== fin des fichiers ===`, files.images);
         continue;
       }
       out.change ||= kept;
