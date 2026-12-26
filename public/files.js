@@ -208,7 +208,7 @@ const bars = peaks => `url("data:image/svg+xml,${encodeURIComponent(`<svg xmlns=
 function renderFiles(files) {
   if (!files?.length) return '';
   const shots = files.filter(f => f.thumb && (f.kind === 'image' || f.kind === 'video')), others = files.filter(f => !shots.includes(f));
-  const shot = f => `<button type="button" class="shot" data-file="${f.id}" style="--r:${Math.min(1.9, Math.max(0.7, f.w / f.h)).toFixed(2)}" aria-label="Ouvrir ${esc(f.name)}"><img src="${f.thumb}" alt=""${f.kind === 'image' ? ` data-sharp="${f.id}"` : ''}>${f.kind === 'video' ? `<span class="on-video">${svg(PLAY)}</span><time>${clock(f.secs * 1000)}</time>` : ''}</button>`;
+  const shot = f => `<button type="button" class="shot" data-file="${f.id}" style="--r:${Math.min(5, Math.max(0.7, f.w / f.h)).toFixed(2)}" aria-label="Ouvrir ${esc(f.name)}"><img src="${f.thumb}" alt=""${f.kind === 'image' ? ` data-sharp="${f.id}"` : ''}>${f.kind === 'video' ? `<span class="on-video">${svg(PLAY)}</span><time>${clock(f.secs * 1000)}</time>` : ''}</button>`;
   const doc = f => `<button type="button" class="doc" data-file="${f.id}">${f.thumb ? `<img src="${f.thumb}" alt="">` : `<span class="ext">${esc(badgeOf(f))}</span>`}<span class="doc-text"><strong>${esc(f.name)}</strong><span>${esc(detailsOf(f))}</span></span></button>`;
   const sound = f => `<div class="sound" data-sound="${f.id}"><button type="button" class="play" data-play="${f.id}" aria-label="Écouter ${esc(f.name)}">${svg(PLAY)}</button>
     <button type="button" class="sound-text" data-file="${f.id}"><span class="wave"${f.peaks ? ` style='--w:${bars(f.peaks)}'` : ''}></span><span><strong>${esc(f.name)}</strong> <time>${clock(f.secs * 1000)}</time></span></button></div>`;

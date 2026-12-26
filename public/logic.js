@@ -517,11 +517,11 @@ async function takeTurn(id, trigger, options) {
     const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
     const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Système] ${why}` }, ...images] : `[Système] ${why}` });
-    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out;
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = false, spoken = '', line, raw, out; // hard : du code à lire ou à corriger, il faut réfléchir
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
-      raw = await callModel(id, [...base, ...extra], rounds + fixes > 0 && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)), fast: !corrected && id !== 'laila' });
+      raw = await callModel(id, [...base, ...extra], hard && !oral, oral, live && { signal: live.signal, onText: text => line?.feed(withoutTags(text)), fast: !corrected && id !== 'laila' });
       out = parseTags(raw);
       if (spoken) out.text = spoken; // correction après coup : ce qui a été dit reste dit
       if (live?.signal.aborted) { // le patron a coupé la parole : on garde ce qui était écrit, et rien d'autre ne part
@@ -540,6 +540,7 @@ async function takeTurn(id, trigger, options) {
 
       if (out.reads.length && rounds < MAX_READ_ROUNDS) {
         rounds++;
+        hard ||= out.reads.some(path => !/^joint\//i.test(path));
         line?.close(withoutTags(raw));
         const note = addMessage(id, { info: `📖 ${nameOf(id)} lit ${out.reads.map(readName).join(', ')}` });
         const files = await readFiles(out.reads, budget, await codeVersion(id), id);
@@ -561,6 +562,7 @@ async function takeTurn(id, trigger, options) {
         const result = code.ready ? await sendChange(id, out.change) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
         if (result.fixable && fixes < MAX_FIXES) {
           fixes++;
+          hard = true;
           retry(raw, `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
           continue;
         }
