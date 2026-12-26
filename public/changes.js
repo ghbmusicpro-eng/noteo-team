@@ -57,6 +57,17 @@ async function startCode() {
 // <modifier titre="…"><fichier chemin="…"><avant>…</avant><apres>…</apres></fichier></modifier>
 // Pour mettre un fichier du patron dans Noteo : <fichier chemin="public/noteo/logo.png" joint="joint/abc-logo.png"></fichier>
 const inner = s => s.replace(/^[ \t]*\r?\n/, '').replace(/\r?\n[ \t]*$/, '');
+// Un agent écrit parfois plusieurs balises <fichier> pour le même fichier : tous ses passages comptent.
+function onePerPath(files) {
+  const seen = new Map();
+  for (const f of files) {
+    const same = seen.get(f.path);
+    if (same?.edits && f.edits) same.edits.push(...f.edits);
+    else seen.set(f.path, f);
+  }
+  return [...seen.values()];
+}
+
 function parseChange(attrs, body, closed) {
   const files = [...body.replace(/<fichier\b([^>]*?)\/>/gi, '<fichier$1></fichier>').matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
     const path = readAttr(about, 'chemin').replace(/^\.?\//, ''), whole = /<contenu>([\s\S]*?)<\/contenu>/i.exec(text), joint = readAttr(about, 'joint');
@@ -64,7 +75,7 @@ function parseChange(attrs, body, closed) {
     if (whole) return { path, content: `${inner(whole[1])}\n` };
     return { path, edits: [...text.matchAll(/<avant>([\s\S]*?)<\/avant>\s*<apr[eè]s>([\s\S]*?)<\/apr[eè]s>/gi)].map(([, before, after]) => ({ before: inner(before), after: inner(after) })) };
   });
-  return { title: readAttr(attrs, 'titre') || 'Changement', files, closed };
+  return { title: readAttr(attrs, 'titre') || 'Changement', files: onePerPath(files), closed };
 }
 
 const openChange = id => (chats[id] || []).findLast(m => m.change?.state === 'ouvert');

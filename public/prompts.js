@@ -272,7 +272,7 @@ ${IMAGES}
 
 ELLE RÉAGIT
 - Les boutons importants font quelque chose : changer d'écran, ouvrir un panneau, répondre juste ou faux.
-- Un jeu se joue pour de vrai : départ, score, erreurs, fin de partie, rejouer.
+- Un jeu se joue pour de vrai : il attend un bouton Jouer, puis score, erreurs, pause, fin de partie, rejouer. Les mouvements suivent le temps écoulé, jamais le nombre d'images : l'écran du patron en affiche plus de cent par seconde. La première minute est facile.
 - Aucun appel au réseau, pas d'alert(), pas de localStorage, pas de lien vers un autre site.
 - Un clavier de piano est déjà prêt, n'en dessine jamais un toi-même : <div data-piano="C4-C5"></div>. Il se dessine tout seul, juste, avec le son. On le joue au doigt, à la souris et au clavier de l'ordinateur. Il prend toute la largeur et 160 pixels de haut, que tu peux changer en CSS.
   document.addEventListener('note', e => …) reçoit chaque note jouée : e.detail.midi (60 est le do du milieu), et e.detail.notes, toutes celles des deux dernières secondes, pour reconnaître un accord même joué à la souris.
