@@ -39,10 +39,7 @@ function variantsFor(name, system, think, list) {
   }
   const cached = [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }], messages = forClaude(list);
   const thinking = !think && NO_THINKING[name] ? { thinking: NO_THINKING[name] } : {};
-  const usual = [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
-  // Une image et du temps pour réfléchir : on demande de bien regarder. Sans cela, il se trompe de notes sur une portée.
-  const look = think && list.some(m => m.pieces.some(p => p.type === 'image'));
-  return look ? [{ ...usual[0], thinking: { type: 'adaptive' }, output_config: { effort: 'high' } }, ...usual] : usual;
+  return [{ system: cached, messages: forClaude(list, true), ...thinking }, { system, messages, ...thinking }, { system, messages }];
 }
 
 // L'API veut une alternance user / assistant qui commence par user.
