@@ -35,10 +35,10 @@ async function drawMockup(id, m) {
   drawing[id] = (drawing[id] || 0) + 1;
   setWorking(id, 1);
   try {
-    k.css = await noteoTheme();
+    const css = await noteoTheme(); // rangé à la fin, avec le dessin : avant, la synchro pourrait l'effacer
     if (!k.html) {
       const files = (k.files || []).map(id => everyFile().get(id)).filter(f => f && ['image', 'pdf', 'video'].includes(f.kind)); // l'image dont le patron veut s'inspirer
-      const messages = await withFiles([{ role: 'user', content: mockupRequest(k, old), files }], { images: 6 }), request = { model: SONNET, system: mockupPrompt(id, k.css, Boolean(old)), messages, think: false, long: true };
+      const messages = await withFiles([{ role: 'user', content: mockupRequest(k, old), files }], { images: 6 }), request = { model: SONNET, system: mockupPrompt(id, css, Boolean(old)), messages, think: false, long: true };
       for (let attempt = 1; !k.html; attempt++) {
         const raw = await askModel(request, { onText: () => {} });
         const { html, why } = readMockup(raw, old);
@@ -47,7 +47,7 @@ async function drawMockup(id, m) {
         else messages.push({ role: 'assistant', content: raw.slice(0, 2000) }, { role: 'user', content: `[Système] Ta réponse n'est pas utilisable : ${why}. Écris la page complète, plus courte, de <!DOCTYPE html> à </html>.` });
       }
     }
-    k.state = 'prete';
+    Object.assign(k, { state: 'prete', css });
   } catch (e) { Object.assign(k, { state: 'ratee', why: e.message }); }
   if (chats[id].includes(m)) save(id, m); // effacée entre-temps ? alors elle ne revient pas
   drawing[id]--;
@@ -106,15 +106,15 @@ async function withJointImages(html) {
 }
 
 function mockupFrame(m) {
-  const frame = document.createElement('iframe'), { html, css, title } = m.mockup;
-  const show = page => {
+  const frame = document.createElement('iframe'), { html, title } = m.mockup;
+  const show = (page, css) => {
     frame.srcdoc = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_RULES}"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${NOTEO_SITE}"><script>${FRAME_SCRIPT}</script><style>${css || ''}</style>${page.replace(/<!doctype[^>]*>/i, '')}`;
   };
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.title = title;
   frame.dataset.frameOf = m.key;
-  if (/joint\/\w/.test(html)) withJointImages(html).then(show);
-  else show(html);
+  if (m.mockup.css && !/joint\/\w/.test(html)) show(html, m.mockup.css);
+  else Promise.all([withJointImages(html), m.mockup.css || noteoTheme()]).then(([page, css]) => show(page, css));
   return frame;
 }
 
