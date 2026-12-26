@@ -420,7 +420,7 @@ function claimsSending(id, text) {
 }
 
 // Un agent qui annonce une action sans la balise n'a rien fait. Renvoie de quoi le faire corriger, ou rien.
-const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare)|je (?:modifie|corrige|remplace|prepare) |version test)\b/;
+const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare|integre|livre)|je (?:modifie|corrige|remplace|prepare|integre) |version test|(?:modifications?|changements?|code) (?:est|sont) (?:maintenant |bien )?(?:faite?s?|en place|prete?s?|modifie|livre))\b/;
 const SAYS_DRAWING = /\b(?:je (?:vous |te |la |le |les |l')*(?:prepare|dessine|fais|montre|refais|modifie|mets a jour)|je vais (?:vous |te |la |le |les |l')*(?:preparer|dessiner|faire|montrer|refaire|modifier|mettre a jour)|voici)\b[^.!?]{0,80}\b(?:maquette|prototype|apercu)\b/;
 const SAYS_JOB = /\b(je m'en occupe|je m'y mets|je (?:le|la|les) (?:fais|prepare)|je (?:regarde|verifie) (?:ca|le code|dans le code|et je)|je vais (?:le |la |les |l'|vous )*(?:faire|modifier|changer|corriger|ajouter|regarder|verifier|preparer|lire))\b/;
 // Personne ne travaille entre deux messages : « dès que j'ai la liste, je vous l'envoie » n'arrive jamais.
@@ -446,9 +446,9 @@ function brokenPromise(id, out, sends, oral) {
   if (sends.length || out.meeting || out.mockup || t.endsWith('?')) return '';
   if (claimsSending(id, out.text)) return "Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi.";
   if (id === 'laila') return '';
+  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
   if (!out.job && SAYS_DRAWING.test(t)) return `Ta réponse annonce une maquette, mais elle ne contient aucune balise <maquette> : le patron ne verra rien. Réécris ta réponse complète avec la balise. ${fix}`;
   if (oral && !out.job && SAYS_JOB.test(t)) return `Ta réponse promet un travail, mais elle ne contient aucune balise <travail> : rien ne se fera. Réécris ta réponse complète avec la balise. ${fix}`;
-  if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Ta réponse annonce un changement du code, mais elle ne contient aucune balise <modifier> : rien n'a changé. Réécris ta réponse complète avec la balise. ${fix}`;
   return '';
 }
 
@@ -548,7 +548,7 @@ async function takeTurn(id, trigger, options) {
     const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
     const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Système] ${why}` }, ...images] : `[Système] ${why}` });
-    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out; // hard : du code à lire ou à corriger
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out, kept = null; // hard : du code à lire ou à corriger. kept : un changement écrit avant une lecture
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
@@ -569,6 +569,7 @@ async function takeTurn(id, trigger, options) {
       if (canSend) sends.push(...out.sends.map(s => ({ ...s, files: filesToSend(id, s, trigger) })));
       approval = out.approval || approval;
 
+      if (out.change?.closed) { kept = joinChanges(kept, out.change); out.change = null; }
       if (out.reads.length && rounds < MAX_READ_ROUNDS) {
         rounds++;
         hard ||= out.reads.some(path => !/^joint\//i.test(path));
@@ -578,9 +579,10 @@ async function takeTurn(id, trigger, options) {
         budget = files.left;
         if (files.failed.length) { note.info += ` (introuvable : ${files.failed.join(', ')})`; save(id, note); refreshChat(id); }
         const last = rounds === MAX_READ_ROUNDS || budget <= 0;
-        retry(raw, `Voici les fichiers demandés. ${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ce que tu as écrit avant cette lecture : ta réponse doit être complète." : ''}\n\n${files.text}\n\n=== fin des fichiers ===`, files.images);
+        retry(raw, `Voici les fichiers demandés. ${last ? "C'était ta dernière lecture : réponds maintenant." : 'Réponds maintenant, ou lis encore si c\'est indispensable.'}${out.text ? " Personne n'a vu ton texte d'avant cette lecture : ta réponse doit être complète." : ''}${kept ? ' Ta balise <modifier> est gardée et partira avec ta réponse : ne la recopie pas, ajoute seulement ce qui manque.' : ''}\n\n${files.text}\n\n=== fin des fichiers ===`, files.images);
         continue;
       }
+      out.change ||= kept;
       const promise = corrected >= (live ? 1 : 2) ? '' : (canSend && brokenPromise(id, out, sends, oral)) || latePromise(id, out, sends, oral, canSend);
       if (promise) {
         corrected++;
@@ -593,6 +595,7 @@ async function takeTurn(id, trigger, options) {
         const result = code.ready ? await sendChange(id, out.change) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
         if (result.fixable && fixes < MAX_FIXES) {
           fixes++;
+          kept = null;
           hard = true;
           retry(raw, `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
           continue;

@@ -62,11 +62,16 @@ function onePerPath(files) {
   const seen = new Map();
   for (const f of files) {
     const same = seen.get(f.path);
-    if (same?.edits && f.edits) same.edits.push(...f.edits);
-    else seen.set(f.path, f);
+    if (!same?.edits || !f.edits) { seen.set(f.path, f); continue; }
+    for (const e of f.edits) { // le même passage redonné : le dernier compte
+      const twin = same.edits.find(x => x.before === e.before);
+      if (twin) twin.after = e.after; else same.edits.push({ ...e });
+    }
   }
   return [...seen.values()];
 }
+// Un changement écrit en plusieurs fois, entre deux lectures : tout part ensemble.
+const joinChanges = (a, b) => (!a || !b ? a || b : { title: b.title, files: onePerPath([...a.files, ...b.files]), closed: a.closed && b.closed });
 
 function parseChange(attrs, body, closed) {
   const files = [...body.replace(/<fichier\b([^>]*?)\/>/gi, '<fichier$1></fichier>').matchAll(/<fichier\b([^>]*)>([\s\S]*?)<\/fichier>/gi)].map(([, about, text]) => {
