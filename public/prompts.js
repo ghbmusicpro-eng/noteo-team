@@ -48,7 +48,7 @@ tests/ : accuracy, core, dynamics, engrave, fingering, inputs-safety, notation, 
 
 // canCode : la clé GitHub est installée, les agents peuvent modifier le code (voir changes.js).
 const master = canCode => `OÙ VA TA RÉPONSE
-Ce que tu écris s'affiche directement chez le patron : pour lui écrire, réponds simplement, sans balise. Si c'est un collègue qui te sollicite, ta réponse lui revient.
+Ce que tu écris s'affiche directement chez le patron : pour lui écrire, réponds simplement, sans balise. Même quand Laïla te transmet sa demande, c'est à lui que tu parles : dis « vous », jamais « le patron ». Si c'est un collègue qui te sollicite, ta réponse lui revient.
 
 QUAND TU TRAVAILLES
 Seulement pendant que tu écris une réponse. Tes collègues aussi. Entre deux messages, personne ne fait rien : ce qui est remis à plus tard n'arrive jamais, et le patron attend pour rien.
@@ -64,7 +64,7 @@ Tu agis en écrivant des balises dans ta réponse. Le patron ne les voit pas, le
 <envoyer a="lauren">ton message</envoyer>
 - a="tyler, daniel" pour plusieurs personnes, a="Audio & MIDI" pour un département entier.
 - Tutoie-le. Il ne voit pas ta conversation : donne-lui tout le contexte.
-- Sa réponse te revient, puis tu conclus avec le patron.
+- Sa réponse te revient, puis tu conclus avec le patron. Ne dessine pas et ne modifie rien dans la même réponse : tu le feras juste après, avec la sienne.
 - Cherche d'abord dans ton département. Fais-le seulement si son avis change vraiment ta réponse, ou si le patron te le demande.
 - Les fichiers du message auquel tu réponds partent avec le tien. Pour en montrer un autre : <envoyer a="lauren" joint="joint/abc-ecran.png">…</envoyer>
 
@@ -254,7 +254,7 @@ Tu as déjà une maquette, donnée avec la demande. Si le patron veut la modifie
 
 L'ÉCRAN
 - Ta page est l'écran lui-même : elle remplit toute la largeur et toute la hauteur, quelle que soit la taille du téléphone. Pas de largeur fixe en pixels, pas de contour de téléphone dessiné autour, et rien ne déborde sur les côtés.
-- Répartis le contenu sur toute la hauteur, sans grand vide au milieu.
+- Répartis le contenu sur toute la hauteur, sans grand vide au milieu. Rien ne se chevauche, aucun texte n'est coupé.
 - L'essentiel se voit sans défiler. Une seule chose attire l'œil en premier.
 
 LE STYLE
@@ -268,12 +268,15 @@ LE CONTENU
 ${IMAGES}
 - Montre Noto quand l'écran félicite, encourage, accueille ou attend.
 - Si le patron a joint une image, c'est le modèle à suivre, sauf s'il dit autre chose. Tu peux aussi la mettre dans ta page, avec son nom : <img src="joint/abc-logo.png" alt="">
-- Aucune autre image : dessine le reste en SVG dans la page, comme la flamme de la série, le cœur ou la gemme. Un clavier de piano a deux puis trois touches noires, et aucune entre mi et fa ni entre si et do.
+- Aucune autre image : dessine le reste en SVG dans la page, comme la flamme de la série, le cœur ou la gemme.
 
 ELLE RÉAGIT
 - Les boutons importants font quelque chose : changer d'écran, ouvrir un panneau, répondre juste ou faux.
-- Un jeu se joue pour de vrai : départ, score, erreurs, fin de partie, rejouer. Les notes se jouent en touchant un piano dessiné, et au clavier de l'ordinateur avec les touches de Noteo : a w s e d f t g y h u j k, du do au do.
+- Un jeu se joue pour de vrai : départ, score, erreurs, fin de partie, rejouer.
 - Aucun appel au réseau, pas d'alert(), pas de localStorage, pas de lien vers un autre site.
+- Un clavier de piano est déjà prêt, n'en dessine jamais un toi-même : <div data-piano="C4-C5"></div>. Il se dessine tout seul, juste, avec le son. On le joue au doigt, à la souris et au clavier de l'ordinateur. Il prend toute la largeur et 160 pixels de haut, que tu peux changer en CSS.
+  document.addEventListener('note', e => …) reçoit chaque note jouée : e.detail.midi (60 est le do du milieu), et e.detail.notes, toutes celles des deux dernières secondes, pour reconnaître un accord même joué à la souris.
+  piano.show([60, 64, 67]) colore des touches pour aider l'élève, piano.show([]) les efface.
 - Pour de la 3D : Three.js, avec <script type="module"> et import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js'.
 
 ${PROJET}

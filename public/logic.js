@@ -598,6 +598,11 @@ async function takeTurn(id, trigger, options) {
       if (unknown.length) addMessage(id, { info: `⚠️ Personne ne porte ce nom dans l'équipe : ${unknown.join(', ')}` });
     }
     if (change && !out.text) out.text = 'Mon changement est prêt.';
+    if (out.mockup && sends.length) { // il consulte un collègue : il dessinera juste après, avec sa réponse, au lieu de dessiner deux fois
+      out.mockup = null;
+      raw = raw.replace(/<maquette\b[\s\S]*?(?:<\/maquette>|$)/gi, '').trim();
+      out.text = out.text.split('\n').map(l => l.split(/(?<=[.!?:])\s+/).filter(s => !/maquette|prototype|aper[cç]u/i.test(s)).join(' ')).join('\n').trim() || `Je demande d'abord à ${nameList(sends.flatMap(s => resolveRecipients(s.to, id).ids))}.`;
+    }
     if (out.mockup) {
       mockup = { ...out.mockup, state: 'dessin', ask: trigger.text || trigger.job || chats[id].findLast(m => m.text && m.from !== id)?.text || '', ...(trigger.files && { files: trigger.files.map(f => f.id) }) };
       if (mockup.html) raw = raw.replace(mockup.html, '(la page complète)'); // gardée une seule fois
@@ -666,7 +671,7 @@ async function sendAll(from, sends, call) {
     if (!useful.length) return null;
     const trigger = addMessage(from, {
       hidden: true, pending: true,
-      api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\n${from === 'laila' ? "Écris maintenant ta réponse au patron : ce qui est livré, et où le voir. Si rien n'est livré, dis-le franchement." : "Termine maintenant ce qu'on t'a demandé, et donne au patron le résultat lui-même, pas un point d'avancement. Personne n'enverra rien d'autre plus tard : ce qui manque, choisis-le."}`
+      api: `[Système] Les réponses de tes collègues sont arrivées :\n${useful.map(a => `- ${nameOf(a.to)} : ${a.reply || "pas de réponse (panne technique)"}`).join('\n')}\n\n${from === 'laila' ? "Écris maintenant ta réponse au patron : ce qui est livré, et où le voir. Si rien n'est livré, dis-le franchement." : "Termine maintenant ce qu'on t'a demandé, et réponds directement au patron avec le résultat lui-même, pas un point d'avancement. Une maquette ou un changement du code : c'est maintenant, avec la balise. Personne n'enverra rien d'autre plus tard : ce qui manque, choisis-le."}`
     });
     return await speak(from, trigger, { canSend: false, ...(call?.live?.signal.aborted ? {} : call) });
   } finally {

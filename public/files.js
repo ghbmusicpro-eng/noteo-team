@@ -417,12 +417,13 @@ function readName(path) {
 }
 
 // Les fichiers qui partent avec un message à un collègue : ceux que l'agent nomme, sinon ceux du message auquel il répond.
-const ABOUT_FILE = /\b(fichiers?|photos?|images?|captures?|pdf|documents?|partitions?|sons?|audios?|enregistrements?|videos?|dossiers?|midi|pieces? jointes?|joint|ci-joint)\b/;
+const ABOUT_FILE = /\b(fichiers?|photos?|captures?|pdf|documents?|enregistrements?|videos?|dossiers?|messages? voca(?:l|ux)|pieces? jointes?|(?:ci-)?joint(?:e|s|es)?|(?:cette|cet|ce|ces|sa|son|ses) (?:image|partition|son|audio|midi)s?)\b/;
 function filesToSend(id, { joint, message }, trigger) {
   const named = (joint || '').split(/[\s,;]+/).filter(Boolean).map(x => parseJoint(/^joint\//i.test(x) ? x : `joint/${x}`).f).filter(Boolean);
   if (named.length) return named;
   if (trigger.files?.length) return trigger.files;
-  return (ABOUT_FILE.test(plain(message)) && (chats[id] || []).slice(-8).findLast(m => m.files?.length)?.files) || undefined;
+  const list = chats[id] || [];
+  return (ABOUT_FILE.test(plain(message)) && list.slice(Math.max(list.length - 8, list.findLastIndex(m => m.topic) + 1)).findLast(m => m.files?.length)?.files) || undefined;
 }
 
 // === ÉCOUTER : un modèle qui entend écrit ce qu'il y a dans un son ===
