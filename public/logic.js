@@ -9,7 +9,7 @@
 // les fichiers joints dans files.js, la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v11.1';
+const VERSION = 'v11.2';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -592,12 +592,15 @@ async function takeTurn(id, trigger, options) {
       }
       if (out.change) {
         if (!fixes) addMessage(id, { info: `🔧 ${nameOf(id)} prépare une version test` });
-        const result = code.ready ? await sendChange(id, out.change) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
+        const result = code.ready ? await sendChange(id, out.change, fixes === MAX_FIXES) : { error: "l'accès au code n'est pas encore branché (bouton « Code »)" };
         if (result.fixable && fixes < MAX_FIXES) {
           fixes++;
-          kept = null;
+          kept = result.broken ? out.change : null;
           hard = true;
-          retry(raw, `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
+          if (result.broken) addMessage(id, { info: `🔎 ${nameOf(id)} relit son code et corrige une erreur` });
+          retry(raw, result.broken
+            ? `Ton changement n'est pas encore parti. À la relecture, il casse ceci :\n${result.error}\n\nTa balise <modifier> est gardée, ne la recopie pas. Écris une nouvelle balise <modifier> avec seulement les passages à corriger, puis ta réponse complète.`
+            : `Ton changement n'a pas été appliqué : ${result.error}. Rien n'a été modifié. Réécris ta réponse avec la balise <modifier> complète et corrigée.`);
           continue;
         }
         change = result.change;

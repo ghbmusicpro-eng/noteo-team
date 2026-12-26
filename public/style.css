@@ -149,7 +149,7 @@ h1,h2,h3,h4{font-weight:650;line-height:1.25}
 .change button:disabled{opacity:.5;cursor:default}
 .change .yes,.approval button:first-child{background:var(--vert);color:#04241a}.change .yes:hover,.approval button:first-child:hover{background:#2bc896}
 .change .see{background:var(--indigo);color:#0b0f33}
-.change .files{font-size:13px;color:var(--gris)}
+.change .files{display:block;margin:0;font-size:13px;color:var(--gris)}
 .wrong{color:var(--rouge-clair);font-size:14px}
 
 /* Une maquette : l'aperçu est la vraie page, en petit */

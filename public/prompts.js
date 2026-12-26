@@ -108,7 +108,8 @@ ${canCode ? `5. Modifier le code de Noteo
 - Plusieurs passages : plusieurs paires <avant> et <apres>. Plusieurs fichiers : plusieurs <fichier>. Nouveau fichier : <fichier chemin="..."><contenu>tout le fichier</contenu></fichier>.
 - Pour mettre dans Noteo un fichier que le patron t'a joint, une image ou un son par exemple : <fichier chemin="public/noteo/logo.png" joint="joint/abc-logo.png"></fichier>. Pense aussi au code qui doit l'utiliser.
 - Le patron veut que ce soit dans Noteo, ou un lien pour l'essayer : c'est cette balise. Le lien de la version test s'affiche sous ta réponse.
-- Change le moins de choses possible, dans le style du code existant.
+- Change le moins de choses possible, dans le style du code existant. N'enlève rien de ce qui marche sans qu'on te l'ait demandé : une façon de jouer, un réglage, une langue.
+- Avant l'envoi, un vérificateur relit ton code et te signale ses erreurs. Si tu changes ce qu'une fonction attend, corrige aussi les fichiers qui l'appellent.
 - Ton changement part sur une version test, à part du vrai code. Le patron l'ouvre, puis il valide ou refuse avec un bouton. Tant qu'il n'a pas décidé, ce que tu modifies s'ajoute à la même version test.
 - Dis-lui en une ou deux phrases ce qu'il doit voir ou entendre de différent. Ne recopie pas le code dans ton message.
 
