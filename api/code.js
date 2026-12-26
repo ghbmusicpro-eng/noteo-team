@@ -59,8 +59,10 @@ async function fileAt(path, sha) {
 // Le nouveau texte d'un fichier. old : son texte actuel, null s'il n'existe pas.
 function edited({ path, content, edits }, old) {
   if (content !== undefined) {
-    if (old !== null) throw problem(`${path} existe déjà : modifie-le avec <avant> et <apres>`, 'edition');
-    return content;
+    // Refaire un fichier entier : seulement s'il est court, sinon l'agent n'en a lu qu'une partie et le reste serait perdu.
+    if (old?.length > 25000) throw problem(`${path} est trop long pour être refait en entier : change seulement les passages concernés, avec <avant> et <apres>`, 'edition');
+    if (old?.length > content.length * 3) throw problem(`ton <contenu> est bien plus court que ${path} : donne tout le fichier, ou seulement les passages qui changent avec <avant> et <apres>`, 'edition');
+    return old?.includes('\r\n') ? content.replace(/\r?\n/g, '\r\n') : content;
   }
   if (old === null) throw problem(`${path} n'existe pas`, 'edition');
   let text = old.replace(/\r\n/g, '\n');
