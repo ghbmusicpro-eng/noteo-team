@@ -1,7 +1,7 @@
 // Les changements de code faits par les agents, sur le vrai dépôt GitHub de Noteo.
 // Chaque changement vit sur une copie à part (une branche et une « pull request ») : le vrai code ne bouge que si le patron valide.
 //   GET                                               -> { ready, missing, locked, open, site }
-//   POST { action: 'situation' }                      -> { sha, site, online, waiting, files }  ce qui est en ligne, ce qui attend
+//   POST { action: 'situation' }                      -> { sha, site, online, waiting, files, images }  ce qui est en ligne, ce qui attend
 //   POST { action: 'controler', number }              -> { errors, preview, link, up }  relecture de tout le code, et état du site
 //   POST { action: 'tete', number }                   -> { sha }  version du code à lire
 //   POST { action: 'verifier', files, version }       -> { errors }  relecture du code avant l'envoi (voir verif.js)
@@ -131,6 +131,7 @@ async function built({ sha, ref }) {
 }
 
 // === OÙ EN EST NOTEO : ce qui est en ligne, ce qui attend, et les fichiers qui existent ===
+const PICTURE = /^public\/(?!videos\/|voices\/).+\.(?:svg|png|webp|jpe?g|gif)$/i; // proposées au patron quand il retouche un visuel
 const READABLE = /^(?:(?:src|electron|tests|\.github)\/.+\.(?:ts|cjs|mjs|js|css|html|yml|json)|[\w.-]+\.(?:md|html|json|ts))$/;
 async function situation() {
   const { default_branch: main } = await github('');
@@ -141,7 +142,8 @@ async function situation() {
   return {
     sha, site: { link: SITE, preview: site.preview }, waiting,
     online: commits.map(c => ({ title: c.commit.message.split('\n')[0], at: c.commit.committer.date })),
-    files: tree.filter(f => f.type === 'blob' && READABLE.test(f.path)).map(f => f.path)
+    files: tree.filter(f => f.type === 'blob' && READABLE.test(f.path)).map(f => f.path),
+    images: tree.filter(f => f.type === 'blob' && PICTURE.test(f.path)).map(f => f.path.slice(7)).slice(0, 300)
   };
 }
 
