@@ -1,6 +1,8 @@
 // Les changements de code faits par les agents, sur le vrai dépôt GitHub de Noteo.
 // Chaque changement vit sur une copie à part (une branche et une « pull request ») : le vrai code ne bouge que si le patron valide.
-//   GET                                               -> { ready, missing, locked, open }
+//   GET                                               -> { ready, missing, locked, open, site }
+//   POST { action: 'situation' }                      -> { sha, site, online, waiting, files }  ce qui est en ligne, ce qui attend
+//   POST { action: 'controler', number }              -> { errors, preview, link, up }  relecture de tout le code, et état du site
 //   POST { action: 'tete', number }                   -> { sha }  version du code à lire
 //   POST { action: 'verifier', files, version }       -> { errors }  relecture du code avant l'envoi (voir verif.js)
 //   POST { action: 'proposer', title, files, number } -> { number, sha, url }  number : changement déjà ouvert à compléter
@@ -8,10 +10,11 @@
 //   POST { action: 'valider' | 'refuser' | 'annuler', number } -> { state }
 // Il faut deux variables sur Vercel : GITHUB_TOKEN (la clé GitHub) et MOT_DE_PASSE (le site est public).
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { verify } from './verif.js';
+import { audit, verify } from './verif.js';
 
 const REPO = process.env.GITHUB_REPO || 'ghbmusicpro-eng/project-noteo';
 const GITHUB = process.env.GITHUB_API || 'https://api.github.com';
+const SITE = process.env.NOTEO_URL || `https://${REPO.split('/')[1]}.vercel.app`; // Noteo, la version en ligne
 const wait = ms => new Promise(r => setTimeout(r, ms));
 
 // === MOT DE PASSE : s'il est défini, tout le site le demande (voir aussi chat.js) ===
@@ -110,17 +113,46 @@ async function propose({ title, files, number }) {
 async function state(number) {
   const pr = await pull(number);
   if (pr.state !== 'open') return { state: pr.merged ? 'valide' : 'refuse', sha: pr.head.sha };
-  // Vercel construit la version test et le dit sur GitHub. Son lien contient l'espace et le projet : on en déduit l'adresse du site.
-  const { statuses } = await github(`/commits/${pr.head.sha}/status`);
+  return { state: 'ouvert', sha: pr.head.sha, ...await built(pr.head) };
+}
+
+// Vercel construit chaque version et le dit sur GitHub. Son lien contient l'espace et le projet : on en déduit l'adresse du site.
+async function built({ sha, ref }) {
+  const { statuses } = await github(`/commits/${sha}/status`);
   const name = REPO.split('/')[1];
   const sites = statuses.filter(s => s.context.startsWith('Vercel')).sort((a, b) => b.context.endsWith(name) - a.context.endsWith(name));
-  const site = sites.find(s => s.state === 'success') || sites.find(s => s.state === 'pending') || sites[0];
+  const own = sites[0]?.context.endsWith(name) && sites[0]; // d'autres projets Vercel suivent le même code : c'est celui de Noteo qui compte
+  const site = own || sites.find(s => s.state === 'success') || sites.find(s => s.state === 'pending') || sites[0];
   const [, scope, project] = /vercel\.com\/([^/]+)\/([^/]+)\//.exec(site?.target_url || '') || [];
   return {
-    state: 'ouvert', sha: pr.head.sha,
     preview: !site || site.state === 'pending' ? 'attente' : site.state === 'success' ? 'prete' : 'ratee',
-    link: site?.state === 'success' && project ? `https://${project}-git-${pr.head.ref}-${scope}.vercel.app` : ''
+    link: site?.state === 'success' && project ? `https://${project}-git-${ref}-${scope}.vercel.app` : ''
   };
+}
+
+// === OÙ EN EST NOTEO : ce qui est en ligne, ce qui attend, et les fichiers qui existent ===
+const READABLE = /^(?:(?:src|electron|tests|\.github)\/.+\.(?:ts|cjs|mjs|js|css|html|yml|json)|[\w.-]+\.(?:md|html|json|ts))$/;
+async function situation() {
+  const { default_branch: main } = await github('');
+  const [commits, pulls] = await Promise.all([github(`/commits?sha=${encodeURIComponent(main)}&per_page=10`), github('/pulls?state=open&sort=updated&direction=desc&per_page=8')]);
+  const [{ sha }] = commits;
+  const [{ tree }, site, ...waiting] = await Promise.all([github(`/git/trees/${sha}?recursive=1`), built({ sha, ref: main }),
+    ...pulls.map(async pr => ({ number: pr.number, title: pr.title, ...await built(pr.head) }))]);
+  return {
+    sha, site: { link: SITE, preview: site.preview }, waiting,
+    online: commits.map(c => ({ title: c.commit.message.split('\n')[0], at: c.commit.committer.date })),
+    files: tree.filter(f => f.type === 'blob' && READABLE.test(f.path)).map(f => f.path)
+  };
+}
+
+// Relit tout le code, puis regarde si Vercel l'a construit et si le site répond. errors : null si la relecture n'a pas pu se faire.
+async function inspect(number) {
+  const pr = number ? await pull(number) : null, main = pr ? '' : (await github('')).default_branch;
+  const head = pr ? pr.head : { sha: await headOf(main), ref: main };
+  const [errors, site, up] = await Promise.all([
+    audit(head.sha).catch(e => { console.error('relecture impossible :', e.message); return null; }), built(head),
+    fetch(SITE, { signal: AbortSignal.timeout(10000) }).then(r => r.ok, () => false)]);
+  return { errors, preview: site.preview, link: pr ? site.link : SITE, up };
 }
 
 // === DÉCIDER ===
@@ -166,7 +198,7 @@ async function decide(action, number) {
 export default async function handler(req, res) {
   const missing = ['GITHUB_TOKEN', 'MOT_DE_PASSE'].filter(name => !process.env[name]);
   const open = allowed(req);
-  if (req.method === 'GET') return res.status(200).json({ ready: open && !missing.length, missing, locked: Boolean(process.env.MOT_DE_PASSE), open });
+  if (req.method === 'GET') return res.status(200).json({ ready: open && !missing.length, missing, locked: Boolean(process.env.MOT_DE_PASSE), open, site: SITE });
   if (!open) { await wait(600); return res.status(401).json({ error: 'mot de passe incorrect', code: 'acces' }); }
   if (req.body?.action === 'verifier') { // si la relecture ne peut pas se faire, le changement part quand même
     try { return res.status(200).json({ errors: await verify(req.body.files, req.body.version, edited) }); }
@@ -177,6 +209,8 @@ export default async function handler(req, res) {
   const { action, title, files, number } = req.body || {};
   try {
     if (action === 'tete') return res.status(200).json({ sha: number ? (await pull(number)).head.sha : await headOf((await github('')).default_branch) });
+    if (action === 'situation') return res.status(200).json(await situation());
+    if (action === 'controler') return res.status(200).json(await inspect(number));
     if (action === 'proposer') return res.status(200).json(await propose({ title: String(title || 'Changement').slice(0, 120), files, number }));
     if (action === 'etat') return res.status(200).json(await state(number));
     if (['valider', 'refuser', 'annuler'].includes(action)) return res.status(200).json(await decide(action, number));
