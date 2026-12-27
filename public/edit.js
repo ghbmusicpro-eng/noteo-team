@@ -193,7 +193,7 @@ function paintEdit() {
   const on = Boolean(edit?.on), m = edit?.m;
   byId('mock').classList.toggle('editing', on);
   byId('mock').classList.toggle('sheet', Boolean(on && edit.open));
-  byId('mockEdit').hidden = on;
+  byId('mockEdit').hidden = on || !edit; // rien à retoucher quand on essaie le vrai Noteo
   byId('mockEdit').querySelector('span').textContent = m && draftSize(m) ? 'Continuer' : 'Modifier';
   byId('editBar').hidden = !on;
   byId('editPanel').hidden = !on;

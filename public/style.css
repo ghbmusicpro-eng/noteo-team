@@ -170,7 +170,9 @@ button.quote:hover{background:rgba(0,0,0,.36)}
 .approval button:hover,.change button:hover{background:#364650}
 .change button:disabled{opacity:.5;cursor:default}
 .change .yes,.approval button:first-child{background:var(--vert);color:#04241a}.change .yes:hover,.approval button:first-child:hover{background:#2bc896}
-.change .see{background:var(--indigo);color:#0b0f33}
+.change .see,.change .see:hover{background:var(--indigo);color:#0b0f33}
+.change button.test-photo{display:block;align-self:flex-start;min-height:0;padding:0;margin-top:6px;border-radius:14px;overflow:hidden;background:none;max-width:100%}.test-photo img{display:block;max-width:100%;max-height:340px;border-radius:14px}
+.mock-wait{margin:auto;padding:24px;text-align:center;color:var(--gris);max-width:32ch}
 .change .files{display:block;margin:0;font-size:13px;color:var(--gris)}
 .wrong{color:var(--rouge-clair);font-size:14px}
 
