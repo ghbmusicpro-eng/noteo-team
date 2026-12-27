@@ -2,10 +2,11 @@
 // Seules les erreurs nouvelles comptent. C'est utile parce que la version test se construit même quand une fonction est mal appelée.
 //   verify(files, version, edited) -> ["src/ui/levels.ts, ligne 81 : …"]   edited(file, old) : le nouveau texte d'un fichier (voir code.js)
 //   audit(version) -> la même liste, pour tout le code tel qu'il est
+//   pieces(version, files, edited) -> { files, big }   tous les fichiers de Noteo avec ce changement, pour l'essayer dans la page (voir essai.js)
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, posix } from 'node:path';
 
 const REPO = process.env.GITHUB_REPO || 'ghbmusicpro-eng/project-noteo';
 const API = process.env.GITHUB_API || 'https://api.github.com';
@@ -31,7 +32,7 @@ const get = async (url, raw) => {
 const texts = new Map();
 async function sources(version) {
   const { sha: id, tree } = await get(`${API}/repos/${REPO}/git/trees/${version}?recursive=1`);
-  const wanted = tree.filter(f => f.type === 'blob' && /^(src\/.+\.(ts|tsx|json)|package\.json)$/.test(f.path));
+  const wanted = tree.filter(f => f.type === 'blob' && /^(src\/.+\.(ts|tsx|json|css)|package\.json)$/.test(f.path));
   const files = await Promise.all(wanted.map(async ({ path, sha }) => {
     if (!texts.has(sha)) texts.set(sha, await get(`${RAW}/${REPO}/${version}/${path}`, true));
     return [path, texts.get(sha)];
@@ -76,6 +77,22 @@ export async function verify(files, version, edited) {
     const fresh = (await run(dir)).filter(e => { const i = old.indexOf(nameOf(e)); if (i >= 0) old.splice(i, 1); return i < 0; });
     return describe(fresh, { ...before, ...next });
   });
+}
+
+const HEAVY = 250000; // ces données ne changent jamais : la page les prend elle-même sur GitHub, et le navigateur les garde
+export async function pieces(version, files, edited) {
+  const { before } = await sources(version), all = { ...before }, changed = new Set();
+  for (const f of files || []) {
+    if (f.base64) continue;
+    const old = f.path in before ? before[f.path] : f.edits ? await get(`${RAW}/${REPO}/${version}/${f.path}`, true).catch(() => null) : null;
+    all[f.path] = edited(f, old);
+    changed.add(f.path);
+  }
+  const raws = Object.entries(all).flatMap(([path, text]) => [...text.matchAll(/['"](\.[^'"\n]+)\?raw['"]/g)].map(([, to]) => posix.join(posix.dirname(path), to)));
+  await Promise.all([...new Set(raws)].filter(path => !(path in all)).map(async path => { const text = await get(`${RAW}/${REPO}/${version}/${path}`, true).catch(() => null); if (text !== null) all[path] = text; }));
+  const big = Object.keys(all).filter(path => all[path].length > HEAVY && !changed.has(path));
+  for (const path of big) delete all[path];
+  return { files: all, big };
 }
 
 export const audit = version => inCopy(version, (dir, before, already) => describe(already, before));
