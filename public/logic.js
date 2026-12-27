@@ -9,7 +9,7 @@
 // les fichiers joints dans files.js, la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v11.3';
+const VERSION = 'v12';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -574,7 +574,13 @@ function asApiMessage(id, m, asked) {
   if (m.from === id) return [{ role: 'assistant', content: m.raw || m.text }, ...(m.change ? [{ role: 'user', content: changeNews(m.change) }] : []), ...(m.mockup ? [{ role: 'user', content: mockupNews(m.mockup) }] : [])];
   if (m.job) return { role: 'user', content: `[Application] ${asked ? "Le travail que tu viens de promettre au patron pendant l'appel" : "Un travail promis pendant l'appel, que tu fais à côté"} : ${m.job}\n${asked ? "Fais-le maintenant, pour de vrai. Ta réponse s'affichera" : "Le résultat s'affiche"} dans votre conversation écrite.` };
   if (m.api) return { role: 'user', content: m.api.replace('[Système]', '[Application]'), files: m.files }; // ancien nom, dans les vieux messages
-  if (m.from === BOSS) return { role: 'user', content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}]\n${m.text || '(sans texte, seulement des fichiers)'}`, files: m.files };
+  if (m.from === BOSS) {
+    const files = [...(m.files || []), ...quotedFiles(m.quote), ...(m.mockup?.imports || [])];
+    return {
+      role: 'user', ...(files.length && { files }),
+      content: `[Message du patron${m.cut ? `, qui t'a coupé la parole pendant que tu disais « ${m.cut} »` : ''}${quoteHead(id, m.quote)}]\n${m.text || (m.files ? '(sans texte, seulement des fichiers)' : '(sans texte)')}${m.mockup?.notes ? `\n\n${editNews(m)}` : ''}`
+    };
+  }
   return null; // lignes purement visuelles : lectures, erreurs
 }
 
@@ -829,9 +835,10 @@ function settleApprovals(id) {
 // Le patron écrit à un agent.
 function bossSays(id, text, options = {}) {
   settleApprovals(id);
-  const { cut, files } = options;
-  if (files?.length) shareDue = true;
-  const m = addMessage(id, { from: BOSS, text, pending: true, ...(cut && { cut }), ...(files?.length && { files }) });
+  const { cut, quote } = options, moved = movedParts(quote), mockup = options.mockup || moved.mockup;
+  const files = [...(moved.files || []), ...(options.files || [])];
+  if (files.length || mockup?.imports?.length) shareDue = true;
+  const m = addMessage(id, { from: BOSS, text, pending: true, ...(cut && { cut }), ...(quote && { quote }), ...(files.length && { files }), ...(mockup && { mockup }) });
   paintStatus(id);
   return speak(id, m, options);
 }
@@ -866,6 +873,8 @@ const GLYPHS = {
   back: '<path d="M15 5l-7 7 7 7"/>',
   close: '<path d="M6 6l12 12M18 6L6 18"/>',
   more: '<path d="M12 5.5v.01M12 12v.01M12 18.5v.01" stroke-width="3.4"/>',
+  reply: '<path d="M10 6L4.5 11.5 10 17M5 11.5h8.5a6 6 0 0 1 6 6V19"/>',
+  forward: '<path d="M14 6l5.5 5.5L14 17M19 11.5h-8.5a6 6 0 0 0-6 6V19"/>',
   phone: '<path d="M20.5 16.2v2.6a1.8 1.8 0 0 1-2 1.8A17.6 17.6 0 0 1 3.4 5.5a1.8 1.8 0 0 1 1.8-2h2.6A1.8 1.8 0 0 1 9.6 5c.1.9.3 1.7.6 2.5a1.8 1.8 0 0 1-.4 1.9l-1.1 1.1a14.3 14.3 0 0 0 4.8 4.8l1.1-1.1a1.8 1.8 0 0 1 1.9-.4c.8.3 1.6.5 2.5.6a1.8 1.8 0 0 1 1.5 1.8z"/>',
   people: '<circle cx="9" cy="8" r="3.4"/><path d="M2.8 20a6.2 6.2 0 0 1 12.4 0M16 4.9a3.4 3.4 0 0 1 0 6.2M17.8 14.6a6.2 6.2 0 0 1 3.4 5.4"/>'
 };
@@ -937,7 +946,7 @@ function previewOf(id) {
   if (last.meeting) return { text: `Réunion avec ${nameList(last.meeting.ids)}`, last };
   if (last.sent) return { text: `Envoyé à ${nameOf(last.sent.to)}`, last };
   const who = last.from === BOSS ? 'Vous : ' : last.from && last.from !== id ? `${nameOf(last.from)} : ` : '';
-  return { text: last.info || last.error || who + excerpt(last.text || last.approval || (last.files ? filesText(last.files) : ''), 80), last };
+  return { text: last.info || last.error || who + excerpt(last.text || last.approval || (last.mockup ? last.mockup.title : last.files ? filesText(last.files) : last.quote ? 'Message transféré' : ''), 80), last };
 }
 
 function shortDate(m) {
@@ -1103,12 +1112,12 @@ function renderMessage(id, m) {
       ${m.approvalDone ? '' : '<div><button type="button" data-answer="Oui, c\'est d\'accord, allez-y.">D\'accord</button><button type="button" data-answer="Non, ne faites pas ça.">Non</button></div>'}</div>`;
     const change = (m.change ? renderChange(id, m) : '') + (m.mockup ? renderMockup(id, m) : '');
     const invite = !m.invite ? '' : `<button type="button" class="invite" data-invite="${m.key}"><strong>${m.invite.ids.length > 1 ? 'Démarrer la réunion' : `Appeler ${esc(nameOf(m.invite.ids[0]))}`}</strong><span>${esc([m.invite.ids.length > 1 && nameList(m.invite.ids), m.invite.topic].filter(Boolean).join(' · '))}</span></button>`;
-    return `<div class="msg agent${fresh}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${change}${invite}${time}</div>`;
+    return `<div class="msg agent${fresh}" data-key="${m.key}">${label}<div class="txt">${formatText(m.text)}</div>${approval}${change}${invite}${time}${messageTools(m)}</div>`;
   }
   const words = m.text ? `<div class="txt">${formatText(m.text)}</div>` : '';
-  if (m.from === BOSS) return `<div class="msg user${fresh}">${renderFiles(m.files)}${words}${time}</div>`;
+  if (m.from === BOSS) return `<div class="msg user${fresh}" data-key="${m.key}">${renderQuote(m)}${renderFiles(m.files)}${m.mockup ? renderMockup(id, m) : ''}${words}${time}${messageTools(m)}</div>`;
   const label = m.viaLaila ? 'Vous, par Laïla' : `Message de ${esc(nameOf(m.from))}`;
-  return `<div class="msg ${m.viaLaila ? 'user' : 'colleague'}${fresh}"><span class="who">${label}</span>${renderFiles(m.files)}${words}${time}</div>`;
+  return `<div class="msg ${m.viaLaila ? 'user' : 'colleague'}${fresh}" data-key="${m.key}"><span class="who">${label}</span>${renderFiles(m.files)}${words}${time}${messageTools(m)}</div>`;
 }
 
 const visible = {}; // messages affichés par conversation, quand on remonte plus loin que la première page
@@ -1170,6 +1179,7 @@ function selectAgent(id) {
   const box = document.getElementById('chatMessages');
   box.scrollTop = box.scrollHeight;
   chatInput.value = drafts[id] || '';
+  paintQuote();
   paintTray(id);
   markRead(id);
   document.querySelectorAll(`.toast[data-id="${id}"]`).forEach(t => t.remove());
@@ -1229,19 +1239,23 @@ const drafts = {}; // texte commencé, gardé quand on change de conversation
 function resizeInput() {
   chatInput.style.height = 'auto';
   chatInput.style.height = Math.min(chatInput.scrollHeight, 140) + 'px';
-  document.querySelector('.composer').classList.toggle('has-text', Boolean(chatInput.value.trim() || trayOf(currentAgent?.id).length));
+  document.querySelector('.composer').classList.toggle('has-text', canSendNow());
 }
 
+// Un texte, des fichiers, ou un message transféré, qui se suffit à lui-même.
+const canSendNow = () => Boolean(chatInput.value.trim() || trayOf(currentAgent?.id).length || quotes[currentAgent?.id]?.moved);
+
 function sendMessage() {
-  if (!currentAgent || !(chatInput.value.trim() || trayOf(currentAgent.id).length)) return;
+  if (!currentAgent || !canSendNow()) return;
   stopDictation();
-  const text = chatInput.value.trim(), files = takeTray(currentAgent.id, sendMessage);
-  if (!files || !(text || files.length)) return; // un fichier est encore en train d'être lu : on enverra juste après
+  const text = chatInput.value.trim(), files = takeTray(currentAgent.id, sendMessage), quote = quotes[currentAgent.id];
+  if (!files || !(text || files.length || quote?.moved)) return; // un fichier est encore en train d'être lu : on enverra juste après
   chatInput.value = '';
-  resizeInput();
+  delete quotes[currentAgent.id];
+  paintQuote();
   const box = document.getElementById('chatMessages');
   box.scrollTop = box.scrollHeight;
-  bossSays(currentAgent.id, text, { files });
+  bossSays(currentAgent.id, text, { ...(files.length && { files }), quote });
 }
 
 chatInput.addEventListener('keydown', e => {
