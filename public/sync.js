@@ -512,6 +512,8 @@ function showSync(view) {
   syncView = view;
   const { mode, text, wrong, found } = view, trouble = wrong ? `<p class="wrong" role="alert">${esc(wrong)}</p>` : '';
   const button = (what, label, look = 'primary') => `<button type="button" class="${look}" data-sync="${what}">${label}</button>`;
+  // Un nouvel appareil demande le mot de passe du site, que Vercel ne montre plus : on peut le relire ici.
+  const password = siteKey ? `<p>Un nouvel appareil demande d'abord le mot de passe du site.</p><p class="site-key" id="siteKey" hidden></p>${button('cle', 'Voir le mot de passe', 'quiet')}` : '';
   byId('syncBody').innerHTML = {
     absent: () => '<p class="hint">Ce navigateur ne permet pas la synchro. Ouvrez le site dans Chrome, Edge ou Safari, à jour et hors navigation privée.</p>',
     attente: () => '<p class="hint">Le rangement en ligne n\'est pas encore branché. Il le sera à la prochaine mise en ligne du site.</p>',
@@ -519,7 +521,7 @@ function showSync(view) {
     accueil: () => `<p>Retrouvez les mêmes conversations sur votre ordinateur et sur votre téléphone. Ce que vous écrivez sur l'un apparaît sur l'autre.</p>${trouble}
       ${button('activer', 'Activer la synchro')}
       <p class="soft">Vos messages sont chiffrés avant de partir : seuls vos appareils peuvent les lire.</p>
-      ${button('code', "J'ai déjà un code", 'quiet')}`,
+      ${button('code', "J'ai déjà un code", 'quiet')}${password}`,
     code: () => `<p>La synchro est déjà active sur un autre appareil. Ouvrez-y « Synchro », ${PHONE ? "puis visez son QR code avec l'appareil photo de ce téléphone, ou tapez" : 'puis tapez'} ici le code affiché.</p>
       <form id="syncForm"><input id="syncCode" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" aria-label="Code de synchro" required>${trouble}
       <button type="submit" class="primary">Relier cet appareil</button></form>
@@ -537,6 +539,7 @@ function showSync(view) {
         <p>Ou ouvrez « Synchro » sur l'autre appareil et tapez ce code :</p>
         <p class="sync-code">${sync.code.match(/.{4}/g).join('-')}</p>
         ${button('copier', 'Copier le lien', 'quiet')}
+        ${password}
       </div></div>
       <p class="soft">Ce code ouvre vos conversations : ne le donnez à personne.</p>
       ${button('arreter', 'Arrêter la synchro sur cet appareil', 'quiet')}`,
@@ -588,6 +591,7 @@ byId('syncBody').addEventListener('click', async e => {
   else if (what === 'retour') showSync({ mode: 'actif' });
   else if (what === 'stop') stopSync();
   else if (what === 'fermer') goBack();
+  else if (what === 'cle') { byId('siteKey').textContent = siteKey; byId('siteKey').hidden = false; b.remove(); }
   else if (what === 'copier') {
     try { await navigator.clipboard.writeText(syncLink()); b.textContent = 'Lien copié'; }
     catch { b.textContent = 'Copie refusée : tapez le code'; }

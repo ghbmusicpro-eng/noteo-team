@@ -1,6 +1,7 @@
 // Relit le code d'un agent avant qu'il parte : le vérificateur de TypeScript passe sur tout Noteo, sans puis avec le changement.
 // Seules les erreurs nouvelles comptent. C'est utile parce que la version test se construit même quand une fonction est mal appelée.
 //   verify(files, version, edited) -> ["src/ui/levels.ts, ligne 81 : …"]   edited(file, old) : le nouveau texte d'un fichier (voir code.js)
+//   audit(version) -> la même liste, pour tout le code tel qu'il est
 import { execFile } from 'node:child_process';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -51,21 +52,30 @@ const run = dir => new Promise((resolve, reject) => execFile(CHECKER, ['-p', dir
 
 const known = new Map(); // les erreurs déjà présentes dans une version
 const nameOf = e => `${e.path} ${e.code} ${e.message}`;
+const describe = (errors, files) => errors.slice(0, MAX_ERRORS).map(e => {
+  const line = (files[e.path] ?? '').split('\n')[e.line - 1] || '', from = Math.max(0, e.col - 90);
+  return `${e.path}, ligne ${e.line} : ${e.message} Passage : « ${line.slice(from, e.col + 110).trim()} »`;
+});
+
+// Installe cette version dans un dossier provisoire, y relève les erreurs déjà connues, puis laisse travailler use(dir).
+async function inCopy(version, use) {
+  const { id, before } = await sources(version), dir = await mkdtemp(join(tmpdir(), 'noteo-'));
+  try {
+    await write(dir, { ...before, 'src/raccourcis.d.ts': shortcuts(JSON.parse(before['package.json'] || '{}')), 'tsconfig.json': JSON.stringify({ compilerOptions: SETTINGS, include: ['src'] }) });
+    if (!known.has(id)) known.set(id, await run(dir));
+    return await use(dir, before, known.get(id));
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}
 
 export async function verify(files, version, edited) {
   const changed = files.filter(f => /^src\/(?!.*\.\.).+\.tsx?$/.test(f.path));
   if (!changed.length) return [];
-  const { id, before } = await sources(version), next = Object.fromEntries(changed.map(f => [f.path, edited(f, before[f.path] ?? null)]));
-  const dir = await mkdtemp(join(tmpdir(), 'noteo-'));
-  try {
-    await write(dir, { ...before, 'src/raccourcis.d.ts': shortcuts(JSON.parse(before['package.json'] || '{}')), 'tsconfig.json': JSON.stringify({ compilerOptions: SETTINGS, include: ['src'] }) });
-    if (!known.has(id)) known.set(id, await run(dir));
+  return inCopy(version, async (dir, before, already) => {
+    const next = Object.fromEntries(changed.map(f => [f.path, edited(f, before[f.path] ?? null)])), old = already.map(nameOf);
     await write(dir, next);
-    const old = known.get(id).map(nameOf);
     const fresh = (await run(dir)).filter(e => { const i = old.indexOf(nameOf(e)); if (i >= 0) old.splice(i, 1); return i < 0; });
-    return fresh.slice(0, MAX_ERRORS).map(e => {
-      const line = (next[e.path] ?? before[e.path] ?? '').split('\n')[e.line - 1] || '', from = Math.max(0, e.col - 90);
-      return `${e.path}, ligne ${e.line} : ${e.message} Passage : « ${line.slice(from, e.col + 110).trim()} »`;
-    });
-  } finally { await rm(dir, { recursive: true, force: true }); }
+    return describe(fresh, { ...before, ...next });
+  });
 }
+
+export const audit = version => inCopy(version, (dir, before, already) => describe(already, before));
