@@ -9,7 +9,7 @@
 // les fichiers joints dans files.js, la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v12';
+const VERSION = 'v12.1';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===

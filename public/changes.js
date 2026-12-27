@@ -313,7 +313,7 @@ function renderChange(id, m) {
     c.state === 'valide' && button('annuler', 'Revenir en arrière')
   ].filter(Boolean).join('');
   return `<div class="change ${open ? c.preview : c.state}">
-    <strong>${esc(c.title)}</strong>
+    <div class="mock-top"><strong>${esc(c.title)}</strong>${open || c.state === 'valide' ? button('modifier', `${svg(ICON.pencil)}Modifier`, 'mock-edit') : ''}</div>
     <span class="files">${c.paths.map(esc).join(', ')} · <a href="${esc(c.url)}/files" target="_blank" rel="noopener">voir le code</a></span>
     <span>${c.busy ? '⏳ Un instant…' : text}</span>
     ${open && c.errors ? '<span class="wrong">⚠️ À la relecture, il reste une erreur dans ce code. Faites-la corriger avant de la mettre en ligne.</span>' : ''}
@@ -325,9 +325,12 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-change]');
   if (!b) return;
   const id = b.dataset.of, m = chats[id].find(x => x.key === b.dataset.key);
-  if (['corriger', 'refaire'].includes(b.dataset.change) && byId('codeBox').open) { byId('codeBox').close(); freeLayer(); }
+  if (['corriger', 'refaire', 'modifier'].includes(b.dataset.change) && byId('codeBox').open) { byId('codeBox').close(); freeLayer(); }
   if (b.dataset.change === 'refaire') { selectAgent(id); bossSays(id, `Le code de Noteo a changé entre-temps. Refaites « ${m.change.title} » à partir du code actuel, s'il vous plaît.`); }
-  else if (b.dataset.change === 'corriger') { selectAgent(id); bossSays(id, m.change.errors ? `Il reste une erreur dans « ${m.change.title} ». Corrigez-la, s'il vous plaît.\n${m.change.errors.join('\n')}` : `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
+  else if (b.dataset.change === 'modifier') { // le vrai Noteo ne se retouche pas à la main : l'agent en montre l'écran, avec « Modifier » (voir edit.js)
+    selectAgent(id);
+    bossSays(id, `Montrez-moi en maquette l'écran de « ${m.change.title} », fidèle à cette version, pour que je puisse le modifier moi-même.`, { quote: quoteOf(id, m) });
+  } else if (b.dataset.change === 'corriger') { selectAgent(id); bossSays(id, m.change.errors ? `Il reste une erreur dans « ${m.change.title} ». Corrigez-la, s'il vous plaît.\n${m.change.errors.join('\n')}` : `La version test de « ${m.change.title} » ne marche pas, elle ne se construit pas. Corrigez-la, s'il vous plaît.`); }
   else if (b.dataset.change === 'verifier') { m.change.preview = 'attente'; m.change.since = Date.now(); changed(id, m); watchChange(id, m); }
   else decideChange(id, m, b.dataset.change);
 });
