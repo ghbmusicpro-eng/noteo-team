@@ -39,9 +39,11 @@ async function drawMockup(id, m) {
   setWorking(id, 1);
   try {
     const css = await noteoTheme(); // rangé à la fin, avec le dessin : avant, la synchro pourrait l'effacer
+    let request = null;
     if (!k.html) {
       const files = (k.files || []).map(id => everyFile().get(id)).filter(f => f && ['image', 'pdf', 'video'].includes(f.kind)); // l'image dont le patron veut s'inspirer
-      const messages = await withFiles([{ role: 'user', content: mockupRequest(k, old), files }], { images: 6 }), request = { model: SONNET, system: mockupPrompt(id, css, Boolean(old)), messages, think: false, long: true };
+      const messages = await withFiles([{ role: 'user', content: mockupRequest(k, old), files }], { images: 6 });
+      request = { model: SONNET, system: mockupPrompt(id, css, Boolean(old)), messages, think: false, long: true };
       for (let attempt = 1; !k.html; attempt++) {
         const raw = await askModel(request, { onText: () => {} });
         const { html, why } = readMockup(raw, old);
@@ -49,6 +51,11 @@ async function drawMockup(id, m) {
         if (html) k.html = html;
         else messages.push({ role: 'assistant', content: raw.slice(0, 2000) }, { role: 'user', content: `[Application] Ta réponse n'est pas utilisable : ${why}. Écris la page complète, plus courte, de <!DOCTYPE html> à </html>.` });
       }
+    }
+    const trouble = await mockupTrouble(k, css);
+    if (trouble && request) { // elle a une erreur : il la répare avant de la montrer
+      const { html } = readMockup(await askModel({ ...request, messages: [...request.messages, { role: 'assistant', content: k.html }, { role: 'user', content: `[Application] J'ai ouvert ta page : elle a une erreur, « ${trouble} ». Corrige-la sans rien changer d'autre. N'écris que les passages à remplacer, avec <avant> et <apres>, ou la page complète.` }] }, { onText: () => {} }), { html: k.html });
+      if (html && !await mockupTrouble({ ...k, html }, css)) k.html = html;
     }
     Object.assign(k, { state: 'prete', css });
   } catch (e) { Object.assign(k, { state: 'ratee', why: e.message }); }
@@ -60,6 +67,19 @@ async function drawMockup(id, m) {
   roomHears(id, { text: k.state === 'prete' ? 'La maquette est prête, vous pouvez la voir dans notre conversation.' : text });
   notifyBoss(id, text, k.state === 'prete' ? `${nameOf(id)} vous montre une maquette` : 'Problème technique');
 }
+
+// Ouvre la maquette dans un cadre invisible, le temps de voir si son script s'arrête. Renvoie l'erreur, ou rien.
+const mockupTrouble = (k, css) => new Promise(resolve => {
+  const frame = mockupFrame({ key: 'essai', mockup: { ...k, css } }), { w, h } = SCREENS[k.format];
+  const end = trouble => { removeEventListener('message', hear); clearTimeout(late); frame.remove(); resolve(trouble); };
+  const hear = e => { if (e.source === frame.contentWindow && typeof e.data?.maquette === 'string') end(e.data.maquette); };
+  const late = setTimeout(() => end(''), 2500);
+  frame.tabIndex = -1;
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = `position:fixed;left:0;top:0;width:${w}px;height:${h}px;opacity:0;pointer-events:none;z-index:-1;border:0`;
+  addEventListener('message', hear);
+  document.body.append(frame);
+});
 
 function mockupRequest(k, old) {
   const { w, h } = SCREENS[k.format];
@@ -255,7 +275,7 @@ document.getElementById('chatMessages').addEventListener('click', e => {
 let mockSize = 'ordinateur';
 // Au téléphone, une maquette de téléphone prend tout l'écran. Sinon, elle garde ses proportions.
 function fitStage() {
-  const stage = byId('mockStage'), frame = stage.firstElementChild;
+  const stage = byId('mockStage'), frame = stage.querySelector('iframe');
   if (!frame) return;
   const { w, h } = SCREENS[mockSize], sw = stage.clientWidth, sh = stage.clientHeight, on = Boolean(edit?.on);
   // Le menu de retouche prend de la place : la page garde la taille qu'elle a sans lui, en plus petit. Sinon tout s'y tasserait.
