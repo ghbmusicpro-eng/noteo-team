@@ -447,7 +447,7 @@ div{position:absolute;box-sizing:border-box}
       begin(e, what);
     });
     el.addEventListener('pointermove', e => { if (act) drag(e); });
-    el.addEventListener('pointerup', e => { if (!drop() && what === 'move') { frame.style.pointerEvents = 'none'; const next = pick(e.clientX, e.clientY, e.pointerType === 'touch'); frame.style.pointerEvents = ''; choose(next); } });
+    el.addEventListener('pointerup', e => { const first = act?.fresh; if (!drop() && what === 'move' && !first) { frame.style.pointerEvents = 'none'; const next = pick(e.clientX, e.clientY, e.pointerType === 'touch'); frame.style.pointerEvents = ''; choose(next); } });
     el.addEventListener('pointercancel', drop);
   }
 
@@ -461,9 +461,11 @@ div{position:absolute;box-sizing:border-box}
     if (e.pointerType !== 'mouse' || e.button) return;
     const el = picked?.node.contains(e.target) ? picked.node : pick(e.clientX, e.clientY);
     if (!el) return;
-    if (el !== picked?.node) choose(el);
+    const fresh = el !== picked?.node;
+    if (fresh) choose(el);
     begin(e, 'move');
-    act.fresh = true;
+    act.fresh = fresh;
+    frame.setPointerCapture(e.pointerId); // la souris peut sortir de l'écran pendant le geste, et y être relâchée
   }, true);
   addEventListener('pointermove', e => {
     if (!on || e.target === host) return;

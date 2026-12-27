@@ -330,6 +330,7 @@ dialog h2{flex:1;min-width:0;font-size:20px}
 .edit-tools{flex:none;min-height:148px;padding:16px 16px 12px}.edit-hint{color:var(--gris);font-size:14.5px}
 .edit-who{display:flex;align-items:center;gap:12px;min-height:44px;margin-bottom:10px}.edit-who strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:650}
 .edit-who img,.icon-grid img,.icon-grid svg,.icon-grid i{flex:none;width:44px;height:44px;padding:5px;border-radius:9px;object-fit:contain;background:#dfe3ea}
+.icon-grid i{display:grid;place-items:center;overflow:hidden;font-style:normal;font-size:24px;line-height:1;white-space:nowrap}
 .edit-row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .edit-row button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:60px;padding:6px 2px;border-radius:12px;background:var(--feutre);font-size:11.5px;font-weight:600;line-height:1.15;text-align:center}
 .edit-row button:hover{background:var(--survol)}.edit-row svg{width:21px;height:21px}

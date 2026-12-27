@@ -105,7 +105,7 @@ function noteOf(op, [w, h]) {
   const pic = s => (s.svg ? `une icône SVG « ${s.name} », dessinée dans la page` : `${s.src}${/^joint\//.test(s.src) ? ' (image du patron)' : ''}`);
   const e = kind === 'image' ? 'e' : ''; // l'image, l'icône
   if (added) return `- Ajouté : ${pic(st.src)}${st.r ? `, tourné de ${Math.round(st.r)}°` : ''}${spot}`;
-  const who = `${kind === 'image' && !src0 ? "l'icône" : KINDS[kind] || "l'élément"}${src0 && !src0.startsWith('data:') ? ` ${/^[a-z0-9]{3}-.+\.\w+$/.test(src0) ? 'joint/' : ''}${src0}` : ''}${name ? `${kind === 'image' ? ', près de' : ''} « ${name} »` : ''}`;
+  const who = `${kind === 'image' && !src0 ? "l'icône" : KINDS[kind] || "l'élément"}${src0 && !src0.startsWith('data:') ? ` ${/^[a-z0-9]{3}-.+\.\w+$/.test(src0) ? 'joint/' : ''}${src0}` : ''}${name ? `${kind === 'image' && !/^\p{Extended_Pictographic}/u.test(name) ? ', près de' : ''} « ${name} »` : ''}`;
   if (st.hide) return `- Enlevé : ${who}`;
   const what = [
     st.src && `${kind === 'image' ? 'remplacée' : 'son icône est remplacée'} par ${pic(st.src)}`,
@@ -116,7 +116,7 @@ function noteOf(op, [w, h]) {
   ].filter(Boolean);
   return `- ${who.charAt(0).toUpperCase()}${who.slice(1)} : ${what.join(', ')}${by.x || by.y || by.s !== 1 ? spot : ''}`;
 }
-const editNews = m => `[Application] Le patron a retouché lui-même la maquette « ${m.mockup.title} ». Sa version s'affiche dans la conversation et remplace la tienne. Ce qu'il a changé, sur un écran de ${m.mockup.page.join(' × ')} px :\n${m.mockup.notes}\nGarde exactement ses choix : places, tailles, images et textes. Pour relire sa page : <lire>maquette</lire>.${m.text ? '' : " Il n'a rien écrit avec : dis-lui en une ou deux phrases que tu pars de sa version, et propose de la mettre dans Noteo."}`;
+const editNews = m => `[Application] Le patron a retouché lui-même la maquette « ${m.mockup.title} ». Sa version s'affiche dans la conversation et remplace la tienne. Ce qu'il a changé, sur un écran de ${m.mockup.page.join(' × ')} px :\n${m.mockup.notes}\nGarde exactement ses choix : places, tailles, images et textes. Pour relire sa page : <lire>maquette</lire>. Cette liste est pour toi : ne lui récite ni mesures ni noms de fichiers.${m.text ? '' : " Il n'a rien écrit avec : dis-lui en une phrase que vous partez de sa version, en le vouvoyant, et demande-lui s'il la veut dans Noteo. Ne change pas le code avant sa réponse."}`;
 
 // === LE BROUILLON ===
 let draftTimer = 0;
@@ -177,7 +177,7 @@ function paintSheet() {
     const groups = [['image', 'Icônes et images'], ['bouton', 'Boutons'], ['texte', 'Textes'], ['piano', 'Piano'], ['dessin', 'Dessins'], ['bloc', 'Blocs']];
     box.innerHTML = (list || []).length ? groups.map(([kind, title]) => {
       const some = list.filter(x => x.kind === kind);
-      return !some.length ? '' : `<h3>${title}</h3><div class="${kind === 'image' ? 'icon-grid' : 'name-list'}">${some.map(x => `<button type="button" data-pick="${esc(x.id)}" aria-pressed="${x.id === item?.id}"${kind === 'image' ? ` title="${esc(callIt(x))}"` : ''}>${kind === 'image' ? `${safeSrc(x.src) ? `<img src="${esc(safeSrc(x.src))}" alt="">` : '<i></i>'}<span>${esc(iconName(x.file) || (x.own ? x.name : '') || 'Icône')}</span>` : esc(callIt(x))}</button>`).join('')}</div>`;
+      return !some.length ? '' : `<h3>${title}</h3><div class="${kind === 'image' ? 'icon-grid' : 'name-list'}">${some.map(x => `<button type="button" data-pick="${esc(x.id)}" aria-pressed="${x.id === item?.id}"${kind === 'image' ? ` title="${esc(callIt(x))}"` : ''}>${kind === 'image' ? `${safeSrc(x.src) ? `<img src="${esc(safeSrc(x.src))}" alt="">` : `<i>${esc(x.name)}</i>`}<span>${esc(iconName(x.file) || (x.own && safeSrc(x.src) ? x.name : '') || 'Icône')}</span>` : esc(callIt(x))}</button>`).join('')}</div>`;
     }).join('') + '<button type="button" class="quiet" data-tool="zero">Tout remettre comme avant</button>' : '<p class="hint">Rien à modifier sur cet écran.</p>';
   }
 }
