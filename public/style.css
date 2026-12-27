@@ -184,7 +184,7 @@ button.quote:hover{background:rgba(0,0,0,.36)}
 .telephone .mock-view iframe{width:390px;height:844px}
 .mock-open{position:absolute;inset:0;border-radius:8px}.mock-open:hover{background:rgba(5,9,11,.12)}
 .drawing .mock-view{display:grid;place-items:center;justify-self:center;align-self:center;background:var(--nuit)}.drawing .dots{display:flex;position:static;border:0;background:none}
-.mock-top{display:flex;align-items:center;gap:12px}.mock-top .mock-foot{flex:1;min-width:0}
+.mock-top{display:flex;align-items:center;gap:12px}.change .mock-top strong{flex:1;min-width:0}.change button.mock-edit{padding:0 16px 0 13px;background:var(--indigo);color:#0b0f33}.change button.mock-edit:hover{background:var(--indigo-clair)}.mock-top .mock-foot{flex:1;min-width:0}
 .mock-edit{flex:none;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:40px;padding:0 16px 0 13px;border-radius:20px;background:var(--indigo);color:#0b0f33;font-size:14.5px;font-weight:650}.mock-edit:hover{background:var(--indigo-clair)}.mock-edit svg{width:19px;height:19px}
 .mock-foot{display:flex;flex-direction:column;gap:1px;padding:0 4px}.mock-foot span:not(.wrong){font-size:13px;color:var(--gris)}
 .mockup>button{align-self:flex-start;min-height:40px;padding:0 16px;border-radius:20px;background:var(--survol);font-weight:600}.mockup>button:hover{background:#364650}
@@ -334,6 +334,9 @@ dialog h2{flex:1;min-width:0;font-size:20px}
 .edit-row{display:grid;grid-template-columns:repeat(4,1fr);gap:6px}
 .edit-row button{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:60px;padding:6px 2px;border-radius:12px;background:var(--feutre);font-size:11.5px;font-weight:600;line-height:1.15;text-align:center}
 .edit-row button:hover{background:var(--survol)}.edit-row svg{width:21px;height:21px}
+.edit-row [aria-pressed=true],.edit-row [aria-pressed=true]:hover{background:var(--ivoire);color:#0c3a2d}
+.swatches{display:flex;flex-wrap:wrap;gap:8px}.swatches button,.swatches label{width:44px;height:44px;border-radius:12px;box-shadow:inset 0 0 0 1px rgba(255,255,255,.22);cursor:pointer}.swatches [aria-pressed=true]{outline:3px solid var(--ivoire);outline-offset:2px}
+.swatches label{position:relative;overflow:hidden;background:conic-gradient(#ff5a5a,#ffc800,#58cc02,#1cb0f6,#7a5cff,#ff5ac8,#ff5a5a)}.swatches input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}.edit-sheet .swatches+.primary{margin-top:20px}
 .edit-row [data-tool=remplacer]{background:var(--indigo);color:#0b0f33}.edit-row [data-tool=remplacer]:hover{background:var(--indigo-clair)}.edit-row [data-tool=enlever]{color:var(--rouge-clair)}
 .edit-tabs{flex:none;display:flex;gap:4px;margin:0 16px;padding:3px;border-radius:22px;background:var(--feutre)}.edit-tabs button{flex:1;min-height:38px;border-radius:19px;color:var(--gris);font-size:14px;font-weight:600}.edit-tabs [aria-pressed=true]{background:var(--ivoire);color:#0c3a2d}
 .edit-sheet{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:4px 16px calc(18px + var(--bas))}

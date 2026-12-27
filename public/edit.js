@@ -38,11 +38,26 @@ function numbered(html) {
 }
 
 // === ÉCRIRE LES RETOUCHES DANS LE CODE DE LA PAGE ===
-const RETOUCH = '--retouche:1';
+const RETOUCH = '--retouche:1', GEO = ['translate', 'scale', 'rotate', '--pas', '--retouche'], SVGNS = 'http://www.w3.org/2000/svg';
+const unposed = css => { const s = document.createElement('i').style; s.cssText = css || ''; for (const p of GEO) s.removeProperty(p); return s.cssText.replace(/[;\s]*$/, ''); };
+const cleanStyle = css => ((css || '').includes(RETOUCH) ? unposed(css) : (css || '').replace(/[;\s]*$/, '')); // comme dans editkit.js : ses retouches d'avant restent, sauf la place, la taille et l'angle
 const withCss = (el, css) => {
-  const all = [(el.getAttribute('style') || '').split(RETOUCH)[0].replace(/[;\s]*$/, ''), css].filter(Boolean).join(';');
+  const all = [cleanStyle(el.getAttribute('style')), css].filter(Boolean).join(';');
   if (all) el.setAttribute('style', all); else el.removeAttribute('style');
 };
+function madePart(doc, src) { // à l'intérieur d'un dessin SVG
+  const g = doc.createElementNS(SVGNS, 'g');
+  g.innerHTML = src.svg ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round">${src.svg}</svg>` : '<image></image>';
+  ['x', 'y', 'width', 'height'].forEach((a, i) => g.firstElementChild.setAttribute(a, src.at[i]));
+  if (!src.svg) g.firstElementChild.setAttribute('href', src.src);
+  return g;
+}
+function writeWords(el, swaps) {
+  const own = [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
+  for (const [i, , now] of swaps || []) if (typeof i === 'string') el.setAttribute(i, now); else if (own[i]) own[i].data = now;
+}
+const mergeWords = (old = [], now = []) => [...old.filter(o => !now.some(n => n[0] === o[0])), ...now.map(n => { const o = old.find(x => x[0] === n[0]); return o && o[2] === n[1] ? [n[0], o[1], n[2]] : n; })];
+const sameStroke = (a, b) => a.dessin === b.dessin && a.trait === b.trait && !a.tous === !b.tous && (a.tous || a.rang === b.rang) && (a.texte !== undefined ? a.texte === b.texte : Boolean(a.taille && b.taille) && a.taille.every((v, i) => Math.abs(v - b.taille[i]) <= Math.max(2, v * 0.04)));
 function madeNode(doc, src, old) {
   const box = doc.createElement('div');
   box.innerHTML = src.svg ? `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${src.svg}</svg>` : '<img>';
@@ -52,33 +67,50 @@ function madeNode(doc, src, old) {
   return el;
 }
 function bakePage(html, ops) {
-  const { doc, all } = sourceOf(html), at = id => (id === 'body' ? doc.body : id[0] === 'n' ? all[id.slice(1) - 1] : null);
+  const { doc, all } = sourceOf(html), looks = new Map(), at = id => (id === 'body' ? doc.body : id[0] === 'n' ? all[id.slice(1) - 1] : null);
   const holder = doc.querySelector('script[data-retouches]');
   let rules = [];
   try { rules = JSON.parse(holder?.textContent || '[]'); } catch { /* illisible : on repart de zéro */ }
-  const spots = new Map(all.map((el, i) => [`n${i + 1}`, el])); // l'élément, ou celui qui l'a remplacé
+  const spots = new Map([['body', doc.body], ...all.map((el, i) => [`n${i + 1}`, el])]); // l'élément, ou celui qui l'a remplacé
+  const sheet = doc.querySelector('style[data-retouches]');
+  for (const line of (sheet?.textContent || '').split('\n')) { const [, key, css] = /^(.+?::\w+)\{(.*)\}$/.exec(line) || []; if (key) looks.set(key, css); }
   for (const op of ops) {
-    const { st, css, back, text0 } = op;
+    const { st, css, back, swaps } = op;
+    if (op.rules) { // un coup de pinceau d'un canvas
+      for (const r of op.rules) rules = [...rules.filter(x => !x.dessin || !sameStroke(x, r)), r];
+      continue;
+    }
+    if (op.bout) { // un ::before ou un ::after
+      const host = all[/^\[data-n="(\d+)"\]$/.exec(op.bout.path)?.[1] - 1];
+      if (host && !host.hasAttribute('data-r')) host.setAttribute('data-r', Math.max(0, ...[...doc.querySelectorAll('[data-r]')].map(x => Number(x.getAttribute('data-r')) || 0)) + 1);
+      const key = `${host ? `[data-r="${host.getAttribute('data-r')}"]` : op.bout.path}::${op.bout.side}`;
+      looks.set(key, [unposed(looks.get(key)), op.bout.css].filter(Boolean).join(';'));
+      continue;
+    }
     let el = op.added ? madeNode(doc, st.src) : spots.get(op.id);
     if (!el) {
-      if (op.id[0] === 'p') rules = [...rules.filter(r => r.path !== op.id.slice(1)), { path: op.id.slice(1), css, ...(st.src && { src: st.src }) }];
+      if (op.id[0] === 'p') {
+        const path = op.id.slice(1), old = rules.find(r => r.path === path), words = mergeWords(old?.words, swaps), src = st.src || old?.src;
+        rules = [...rules.filter(r => r !== old), { path, css: [cleanStyle(old?.css), css].filter(Boolean).join(';'), ...(src && { src }), ...(words.length && { words }) }];
+      }
       continue;
     }
     if (st.src && !op.added && !back) {
       if (el.localName === 'img' && !st.src.svg) { el.setAttribute('src', st.src.src); el.removeAttribute('srcset'); if (st.src.name) el.setAttribute('alt', st.src.name); }
-      else { const made = madeNode(doc, st.src, el); made.setAttribute('style', el.getAttribute('style') || ''); el.replaceWith(made); spots.set(op.id, made); el = made; }
+      else { const made = op.root ? madePart(doc, st.src) : madeNode(doc, st.src, el); made.setAttribute('style', el.getAttribute('style') || ''); el.replaceWith(made); spots.set(op.id, made); el = made; }
     }
-    if (st.text !== undefined && text0 !== undefined && !st.src) {
-      const words = [...el.childNodes].filter(n => n.nodeType === 3 && n.data.trim());
-      if (words.length === 1) words[0].data = st.text;
-    }
+    if (swaps && (!st.src || back)) writeWords(el, swaps);
+    const was = cleanStyle(el.getAttribute('style'));
     withCss(el, css);
+    const root = op.root && op.root !== op.id && spots.get(op.root);
+    if (root && !/overflow\s*:/.test(root.getAttribute('style') || '')) root.setAttribute('style', `overflow:visible;${root.getAttribute('style') || ''}`);
+    if (el === doc.body && (st.paint?.background || st.src) && !/background\s*:/.test(doc.documentElement.getAttribute('style') || '')) doc.documentElement.setAttribute('style', `background:none;${doc.documentElement.getAttribute('style') || ''}`);
     if (st.home) {
       const home = at(st.home.id) || doc.body;
       if (!op.added) { // sa place d'origine reste vide, pour que rien d'autre ne bouge
         const slot = el.cloneNode(true);
         for (const x of [slot, ...slot.querySelectorAll('*')]) x.removeAttribute('id');
-        withCss(slot, 'visibility:hidden!important');
+        slot.setAttribute('style', [was, 'visibility:hidden!important'].filter(Boolean).join(';'));
         slot.setAttribute('aria-hidden', 'true');
         el.before(slot);
       }
@@ -88,6 +120,14 @@ function bakePage(html, ops) {
     }
   }
   holder?.remove();
+  sheet?.remove();
+  if (looks.size) {
+    const style = doc.createElement('style');
+    style.setAttribute('data-retouches', '');
+    style.textContent = [...looks].map(([key, css]) => `${key}{${css}}`).join('\n');
+    doc.head.append(style);
+  }
+  rules.sort((a, b) => Boolean(b.tous) - Boolean(a.tous));
   if (rules.length) {
     const script = doc.createElement('script');
     script.type = 'application/json';
@@ -99,24 +139,32 @@ function bakePage(html, ops) {
 }
 
 // === LES RACONTER À L'AGENT ===
-const KINDS = { image: "l'image", bouton: 'le bouton', texte: 'le texte', bloc: 'le bloc', piano: 'le piano', dessin: 'le dessin' };
-function noteOf(op, [w, h]) {
-  const { kind, name, src0, st, by, at, added } = op, spot = at ? `, centre à ${Math.round(at.x / w * 100)} % de la largeur et ${Math.round(at.y / h * 100)} % de la hauteur, ${at.w} × ${at.h} px` : '';
+const KINDS = { image: "l'image", bouton: 'le bouton', texte: 'le texte', bloc: 'le bloc', piano: 'le piano', dessin: 'le dessin', trait: 'le trait', touche: 'la touche', fond: 'le fond' };
+const PAINTS = { color: 'couleur du texte', background: 'couleur du fond', fill: 'couleur', stroke: 'couleur du trait', 'border-color': 'couleur du contour', peint: 'couleur' };
+function noteOf(op, [w, h], many = 1) {
+  const { kind, name, src0, st, by, at, added, swaps } = op, brush = op.rules?.at(-1), spot = at ? `, centre à ${Math.round(at.x / w * 100)} % de la largeur et ${Math.round(at.y / h * 100)} % de la hauteur, ${at.w} × ${at.h} px` : '';
   const pic = s => (s.svg ? `une icône SVG « ${s.name} », dessinée dans la page` : `${s.src}${/^joint\//.test(s.src) ? ' (image du patron)' : ''}`);
   const e = kind === 'image' ? 'e' : ''; // l'image, l'icône
   if (added) return `- Ajouté : ${pic(st.src)}${st.r ? `, tourné de ${Math.round(st.r)}°` : ''}${spot}`;
-  const who = `${kind === 'image' && !src0 ? "l'icône" : KINDS[kind] || "l'élément"}${src0 && !src0.startsWith('data:') ? ` ${/^[a-z0-9]{3}-.+\.\w+$/.test(src0) ? 'joint/' : ''}${src0}` : ''}${name ? `${kind === 'image' && !/^\p{Extended_Pictographic}/u.test(name) ? ', près de' : ''} « ${name} »` : ''}`;
-  if (st.hide) return `- Enlevé : ${who}`;
+  const one = op.tag ? `${KINDS[kind]} ${op.tag}${kind === 'trait' && name ? ` (« ${name} »)` : ''}` : brush ? `${name ? `« ${name} »` : 'un dessin'}, peint dans le canvas ${brush.dessin}${brush.par ? ` par ${brush.par}()` : ''}` : `${kind === 'image' && !src0 ? "l'icône" : KINDS[kind] || "l'élément"}${src0 && !src0.startsWith('data:') ? ` ${/^[a-z0-9]{3}-.+\.\w+$/.test(src0) ? 'joint/' : ''}${src0}` : ''}${name ? `${kind === 'image' && !/^\p{Extended_Pictographic}/u.test(name) ? ', près de' : ''} « ${name} »` : ''}`;
+  const who = many > 1 ? `les ${many} pareils à ${one}${st.tous ? ', et ceux qui arrivent ensuite' : ''}` : one;
+  if (st.hide) return `- Enlevé : ${who}${brush ? spot : ''}`;
   const what = [
     st.src && `${kind === 'image' ? 'remplacée' : 'son icône est remplacée'} par ${pic(st.src)}`,
-    st.text !== undefined && `texte changé en « ${st.text.trim()} »`,
+    ...(swaps || []).map(([, was, now]) => `texte « ${String(was || '').trim()} » changé en « ${String(now).trim()} »`),
+    ...Object.entries(st.paint || {}).map(([p, c]) => `${PAINTS[p] || p} : ${c}`),
     (by.x || by.y) && `déplacé${e} de ${[by.x && `${Math.abs(by.x)} px vers la ${by.x > 0 ? 'droite' : 'gauche'}`, by.y && `${Math.abs(by.y)} px vers le ${by.y > 0 ? 'bas' : 'haut'}`].filter(Boolean).join(' et ')}`,
     by.s !== 1 && `mis${e} à ${Math.round(by.s * 100)} % de sa taille`,
     by.r && `tourné${e} de ${by.r}°`
   ].filter(Boolean);
   return `- ${who.charAt(0).toUpperCase()}${who.slice(1)} : ${what.join(', ')}${by.x || by.y || by.s !== 1 ? spot : ''}`;
 }
-const editNews = m => `[Application] Le patron a retouché lui-même la maquette « ${m.mockup.title} ». Sa version s'affiche dans la conversation et remplace la tienne. Ce qu'il a changé, sur un écran de ${m.mockup.page.join(' × ')} px :\n${m.mockup.notes}\nGarde exactement ses choix : places, tailles, images et textes. Pour relire sa page : <lire>maquette</lire>. Cette liste est pour toi : ne lui récite ni mesures ni noms de fichiers.${m.text ? '' : " Il n'a rien écrit avec : dis-lui en une phrase que vous partez de sa version, en le vouvoyant, et demande-lui s'il la veut dans Noteo. Ne change pas le code avant sa réponse."}`;
+function notesOf(ops, page) { // une seule ligne pour tous les pareils
+  const lots = new Map();
+  for (const op of ops) { const key = op.st.lot ? JSON.stringify([op.st.lot, op.by, op.st.hide, op.st.paint]) : op.id; lots.set(key, [...(lots.get(key) || []), op]); }
+  return [...lots.values()].map(list => noteOf(list.find(op => op.st.tous) || list[0], page, list.length)).join('\n');
+}
+const editNews = m => `[Application] Le patron a retouché lui-même la maquette « ${m.mockup.title} ». Sa version s'affiche dans la conversation et remplace la tienne. Ce qu'il a changé, sur un écran de ${m.mockup.page.join(' × ')} px :\n${m.mockup.notes}\nGarde exactement ses choix : places, tailles, images et textes. Pour relire sa page : <lire>maquette</lire>. Si tu la refais, écris ses choix dans ton propre code, puis enlève les balises data-retouches : l'application s'en sert seulement pour rejouer ses retouches sur ta page. Cette liste est pour toi : ne lui récite ni mesures ni noms de fichiers.${m.text ? '' : " Il n'a rien écrit avec : dis-lui en une phrase que vous partez de sa version, en le vouvoyant, et demande-lui s'il la veut dans Noteo. Ne change pas le code avant sa réponse."}`;
 
 // === LE BROUILLON ===
 let draftTimer = 0;
@@ -132,13 +180,14 @@ const usedImports = (m, ops) => { const text = JSON.stringify(ops); return (m.dr
 const ICON = {
   pencil: '<path d="M4 20l1-4.5L16.5 4 20 7.5 8.5 19zM14 6.5l3.5 3.5"/>', undo: '<path d="M9 14L4.5 9.5 9 5M5 9.5h9a5.5 5.5 0 0 1 0 11h-3"/>', redo: '<path d="M15 14l4.5-4.5L15 5M19 9.5h-9a5.5 5.5 0 0 0 0 11h3"/>',
   swap: '<path d="M7 4L3.5 7.5 7 11M4 7.5h13M17 13l3.5 3.5L17 20M20 16.5H7"/>', text: '<path d="M5 7V5h14v2M12 5v14M9 19h6"/>', less: '<path d="M5 12h14"/>', more: '<path d="M12 5v14M5 12h14"/>',
+  color: '<path d="M12 3.5c3.6 4 6 7 6 10a6 6 0 0 1-12 0c0-3 2.4-6 6-10z"/>', twins: '<rect x="4" y="4" width="11.5" height="11.5" rx="2.5"/><path d="M9 20h8.5a2.5 2.5 0 0 0 2.5-2.5V9"/>',
   left: '<path d="M4 12a8 8 0 1 0 2.6-5.9L4 8.5M4 4v4.5h4.5"/>', right: '<path d="M20 12a8 8 0 1 1-2.6-5.9L20 8.5M20 4v4.5h-4.5"/>', middle: '<path d="M12 3v18M6 8h12v8H6z"/>',
   around: '<path d="M4 8V5.5A1.5 1.5 0 0 1 5.5 4H8M16 4h2.5A1.5 1.5 0 0 1 20 5.5V8M20 16v2.5a1.5 1.5 0 0 1-1.5 1.5H16M8 20H5.5A1.5 1.5 0 0 1 4 18.5V16M9 9h6v6H9z"/>', bin: '<path d="M5 7h14M10 7V4.5h4V7M7 7l1 13h8l1-13M10.5 11v5M13.5 11v5"/>',
   list: '<path d="M4 6h2M4 12h2M4 18h2M10 6h10M10 12h10M10 18h10"/>', picture: '<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M4 16l4.5-4.5L13 16l3-3 4.5 4.5"/><circle cx="15.5" cy="9.2" r="1.3"/>'
 };
 const tool = (what, icon, label, more = '') => `<button type="button" data-tool="${what}"${more}>${svg(ICON[icon])}<span>${label}</span></button>`;
 const safeSrc = src => (/^data:image\//.test(src || '') || (src || '').startsWith(NOTEO_SITE) ? src : ''); // vient du cadre fermé : seulement une image
-const callIt = x => { const known = x.kind === 'image' && iconName(x.file || x.src); return known || x.name || { image: 'Icône', bouton: 'Bouton', texte: 'Texte', bloc: 'Bloc', piano: 'Piano', dessin: 'Dessin' }[x.kind]; };
+const callIt = x => { const known = x.kind === 'image' && iconName(x.file || x.src); return known || x.name || { image: 'Icône', bouton: 'Bouton', texte: 'Texte', bloc: 'Bloc', piano: 'Piano', dessin: 'Dessin', trait: 'Trait', touche: 'Touche', fond: 'Fond' }[x.kind]; };
 
 function paintEdit() {
   const on = Boolean(edit?.on), m = edit?.m;
@@ -154,27 +203,31 @@ function paintEdit() {
   byId('editRedo').disabled = !edit.redo;
   const { item, tab } = edit;
   byId('editTools').innerHTML = item ? `<div class="edit-who">${safeSrc(item.src) ? `<img src="${esc(safeSrc(item.src))}" alt="">` : ''}<strong>${esc(callIt(item))}</strong></div>
-    <div class="edit-row">${item.swap ? tool('remplacer', 'swap', item.swap === 'icone' ? "Changer l'icône" : 'Remplacer') : ''}${item.text !== undefined ? tool('texte', 'text', 'Texte') : ''}${tool('petit', 'less', 'Plus petit')}${tool('grand', 'more', 'Plus grand')}${tool('gauche', 'left', 'Tourner à gauche')}${tool('droite', 'right', 'Tourner à droite')}${tool('centrer', 'middle', 'Centrer')}${item.deep ? tool('autour', 'around', 'Tout le bloc') : ''}${tool('enlever', 'bin', 'Enlever')}</div>`
-    : `<p class="edit-hint">${PHONE || isNarrow() ? 'Touchez un élément, puis faites-le glisser.' : 'Cliquez sur un élément et faites-le glisser. Le coin bleu l\'agrandit, la poignée ronde le tourne.'}</p>`;
+    <div class="edit-row">${item.swap ? tool('remplacer', 'swap', { icone: "Changer l'icône", fond: 'Image de fond' }[item.swap] || 'Remplacer') : ''}${item.words?.length ? tool('texte', 'text', 'Texte') : ''}${item.tints?.length ? tool('couleur', 'color', 'Couleur') : ''}${item.big ? '' : `${tool('petit', 'less', 'Plus petit')}${tool('grand', 'more', 'Plus grand')}${tool('gauche', 'left', 'Tourner à gauche')}${tool('droite', 'right', 'Tourner à droite')}${tool('centrer', 'middle', 'Centrer')}`}${item.mates ? tool('pareils', 'twins', `Les ${item.mates + 1} pareils`, ` aria-pressed="${Boolean(item.every)}"`) : ''}${item.deep ? tool('autour', 'around', 'Tout le bloc') : ''}${item.id === 'body' ? '' : tool('enlever', 'bin', 'Enlever')}</div>`
+    : `<p class="edit-hint">${PHONE || isNarrow() ? 'Touchez un élément, puis faites-le glisser. Touchez encore pour prendre ce qu\'il contient.' : 'Cliquez sur un élément et faites-le glisser. Le coin bleu l\'agrandit, la poignée ronde le tourne. Cliquez encore pour prendre ce qu\'il contient.'}</p>`;
   for (const b of byId('editTabs').querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed', b.dataset.tab === tab && (edit.open || !isNarrow()));
   paintSheet();
 }
 
 function paintSheet() {
-  const { tab, item, list, swap, m } = edit, box = byId('editSheet'), key = JSON.stringify([tab, item?.id, swap, tab === 'ecran' && list?.length, tab === 'ajouter' && m.draft?.imports?.length, edit.busy]);
+  const { tab, item, list, swap, m } = edit, box = byId('editSheet'), key = JSON.stringify([tab, item?.id, swap, tab === 'couleur' && item?.tints, tab === 'ecran' && list?.length, tab === 'ajouter' && m.draft?.imports?.length, edit.busy]);
   if (edit.painted === key) return;
   edit.painted = key;
   if (tab === 'texte') {
-    box.innerHTML = `<label class="field">Le nouveau texte<textarea id="editText" rows="3"></textarea></label><button type="button" class="primary" data-tab="ecran">C'est bon</button>`;
-    byId('editText').value = item?.text || '';
-    byId('editText').focus();
-    byId('editText').select();
+    const words = item?.words || [];
+    box.innerHTML = `${words.map((w, i) => `<label class="field">${i ? '' : words.length > 1 ? 'Les nouveaux textes' : 'Le nouveau texte'}<textarea${i ? '' : ' id="editText"'} data-word="${i}" rows="${words.length > 2 ? 1 : 3}"></textarea></label>`).join('')}<button type="button" class="primary" data-tab="ecran">C'est bon</button>`;
+    for (const t of box.querySelectorAll('[data-word]')) t.value = words[t.dataset.word];
+    byId('editText')?.focus();
+    byId('editText')?.select();
+  } else if (tab === 'couleur') {
+    const own = [...new Set([...(m.mockup.css || '').matchAll(/--[\w-]+\s*:\s*(#[0-9a-f]{6})\b/gi)].map(c => c[1].toLowerCase()))].slice(0, 19), all = [...new Set([...own, '#ffffff', '#000000'])];
+    box.innerHTML = `${(item?.tints || []).map(([prop, now]) => `<h3>${{ color: 'Texte', background: 'Fond', fill: 'Intérieur', stroke: 'Trait', 'border-color': 'Contour' }[prop] || 'Couleur'}</h3><div class="swatches">${all.map(c => `<button type="button" data-tint="${prop}" data-color="${c}" aria-pressed="${c === now}" aria-label="${c}" style="background:${c}"></button>`).join('')}<label title="Une autre couleur"><input type="color" data-tint="${prop}" value="${/^#[0-9a-f]{6}$/i.test(now) ? now : '#ffffff'}" aria-label="Une autre couleur"></label></div>`).join('')}<button type="button" class="primary" data-tab="ecran">C'est bon</button>`;
   } else if (tab === 'envoyer') {
     box.innerHTML = `<label class="field">Un mot pour ${esc(nameOf(edit.id))} (facultatif)<textarea id="editWords" rows="3" placeholder="Par exemple : mettez-le comme ça dans Noteo"></textarea></label><button type="button" class="primary" id="editGo">Envoyer ma version à ${esc(nameOf(edit.id))}</button>`;
     if (!PHONE) byId('editWords').focus();
   } else if (tab === 'ajouter') paintAdd(box);
   else {
-    const groups = [['image', 'Icônes et images'], ['bouton', 'Boutons'], ['texte', 'Textes'], ['piano', 'Piano'], ['dessin', 'Dessins'], ['bloc', 'Blocs']];
+    const groups = [['image', 'Icônes et images'], ['bouton', 'Boutons'], ['texte', 'Textes'], ['dessin', 'Dessins'], ['piano', 'Piano'], ['bloc', 'Blocs'], ['fond', 'Fonds']];
     box.innerHTML = (list || []).length ? groups.map(([kind, title]) => {
       const some = list.filter(x => x.kind === kind);
       return !some.length ? '' : `<h3>${title}</h3><div class="${kind === 'image' ? 'icon-grid' : 'name-list'}">${some.map(x => `<button type="button" data-pick="${esc(x.id)}" aria-pressed="${x.id === item?.id}"${kind === 'image' ? ` title="${esc(callIt(x))}"` : ''}>${kind === 'image' ? `${safeSrc(x.src) ? `<img src="${esc(safeSrc(x.src))}" alt="">` : `<i>${esc(x.name)}</i>`}<span>${esc(iconName(x.file) || (x.own && safeSrc(x.src) ? x.name : '') || 'Icône')}</span>` : esc(callIt(x))}</button>`).join('')}</div>`;
@@ -305,7 +358,7 @@ function stopEdit() {
 function sendEdit() {
   const { id, m } = edit, words = byId('editWords').value.trim(), ops = m.draft.ops, { title, format, css, page: was } = m.mockup, page = m.draft.page || was || [SCREENS[format].w, SCREENS[format].h];
   const imports = [...(m.mockup.imports || []), ...usedImports(m, ops)], html = bakePage(m.mockup.html, ops);
-  const mockup = { title, format, html, css, state: 'prete', page, notes: ops.map(op => noteOf(op, page)).join('\n'), ...(imports.length && { imports: imports.filter(f => html.includes(nickOf(f))) }) };
+  const mockup = { title, format, html, css, state: 'prete', page, notes: notesOf(ops, page), ...(imports.length && { imports: imports.filter(f => html.includes(nickOf(f))) }) };
   delete m.draft;
   keepRetouches();
   goBack();
@@ -330,7 +383,8 @@ byId('editSend').addEventListener('click', () => {
 byId('editPanel').addEventListener('click', async e => {
   const b = e.target.closest('button');
   if (!b || !edit) return;
-  const { tool: what, tab, pick, mine, noteo, icon } = b.dataset;
+  const { tool: what, tab, pick, mine, noteo, icon, tint, color } = b.dataset;
+  if (tint) return order('couleur', { prop: tint, value: color, done: true });
   if (b.id === 'editImport') return imagePicker.click();
   if (b.id === 'editGo') return sendEdit();
   if (tab) {
@@ -345,26 +399,32 @@ byId('editPanel').addEventListener('click', async e => {
   if (noteo) return useImage({ src: noteo, name: b.title, w: b.querySelector('img').naturalWidth || 64, h: b.querySelector('img').naturalHeight || 64 });
   if (icon) return useImage({ svg: icons[icon][2], name: icons[icon][0] });
   if (what === 'remplacer') Object.assign(edit, { tab: 'ajouter', open: true, swap: true });
-  else if (what === 'texte') Object.assign(edit, { tab: 'texte', open: true });
+  else if (what === 'texte' || what === 'couleur') Object.assign(edit, { tab: what, open: true, painted: '' });
   else order(...({ petit: ['taille', { by: 1 / 1.1 }], grand: ['taille', { by: 1.1 }], gauche: ['tourner', { by: -15 }], droite: ['tourner', { by: 15 }] }[what] || [what]));
   if (what === 'zero') { edit.open = false; setTimeout(() => order('liste'), 60); }
   paintEdit();
 });
 byId('editPanel').addEventListener('input', e => {
   if (e.target.id === 'editFind') filterIcons();
-  else if (e.target.id === 'editText') order('texte', { value: e.target.value });
+  else editField(e.target);
 });
-byId('editPanel').addEventListener('change', e => { if (e.target.id === 'editText') order('texte', { value: e.target.value, done: true }); });
+function editField({ dataset: { word, tint }, value }, done) { if (word) order('texte', { i: Number(word), value, done }); else if (tint) order('couleur', { prop: tint, value, done }); }
+byId('editPanel').addEventListener('change', e => editField(e.target, true));
 
-// Ce que la page raconte. Son contenu vient d'un cadre fermé : on ne s'en sert que comme texte, ou comme image.
+// Ce que la page raconte. Son contenu vient d'un cadre fermé : on ne s'en sert que comme texte, comme image ou comme couleur.
+const trusted = x => (!x ? null : {
+  id: String(x.id), kind: String(x.kind), name: String(x.name || '').slice(0, 80), src: String(x.src || ''), big: Boolean(x.big), deep: Boolean(x.deep), every: Boolean(x.every), mates: Number(x.mates) || 0,
+  swap: ['image', 'icone', 'fond'].includes(x.swap) ? x.swap : '', words: (Array.isArray(x.words) ? x.words : []).slice(0, 10).map(String),
+  tints: (Array.isArray(x.tints) ? x.tints : []).filter(t => Object.hasOwn(PAINTS, t?.[0])).map(([p, c]) => [p, /^#[0-9a-f]{6}$/i.test(c) ? c : ''])
+});
 window.addEventListener('message', e => {
   if (!edit || e.source !== edit.frame.contentWindow || typeof e.data?.retouche !== 'string') return;
   const { retouche, item, list, ops, undo, redo, page } = e.data;
   if (retouche === 'liste' && Array.isArray(list)) { edit.list = list; edit.painted = ''; }
   else if (retouche === 'choix') {
-    if (edit.tab === 'texte' && item?.id !== edit.item?.id) Object.assign(edit, { tab: 'ecran', open: false });
+    if (/^(texte|couleur)$/.test(edit.tab) && item?.id !== edit.item?.id) Object.assign(edit, { tab: 'ecran', open: false });
     if (!item && edit.swap) edit.swap = false;
-    edit.item = item;
+    edit.item = trusted(item);
   } else if (retouche === 'change' && Array.isArray(ops)) {
     const { m } = edit;
     Object.assign(edit, { undo, redo });

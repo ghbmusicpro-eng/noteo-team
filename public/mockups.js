@@ -104,9 +104,10 @@ const PIANO_CSS = `:where([data-piano]){display:block;height:160px}[data-piano]{
 [data-piano] i{position:absolute;top:0;bottom:0;box-sizing:border-box;background:#fff;border:1px solid #cfcbe3;border-radius:0 0 8px 8px;cursor:pointer}
 [data-piano] i.black{bottom:38%;background:#211c3a;border-color:#211c3a;border-radius:0 0 6px 6px;z-index:1}
 [data-piano] i.on{background:var(--orange,#FF9A1F);border-color:var(--orange,#FF9A1F)}
-[data-piano] i::after{content:attr(data-letter);position:absolute;left:0;right:0;bottom:7px;text-align:center;font:600 11px/1 system-ui,sans-serif;color:#8d89a8}[data-piano] i.black::after,[data-piano] i.on::after{color:#fff}`;
+[data-piano] b{position:absolute;left:0;right:0;bottom:7px;text-align:center;font:600 11px/1 system-ui,sans-serif;color:#8d89a8}[data-piano] i.black b,[data-piano] i.on b{color:#fff}`;
 function pianoKit() {
-  const LETTERS = 'awsedftgyhujkolp', ROOTS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }, isBlack = n => [1, 3, 6, 8, 10].includes(n % 12);
+  // data-lettres : rien par défaut, « do » (Do Ré Mi), « c » (C D E) ou « clavier » (les touches de l'ordinateur).
+  const LETTERS = 'awsedftgyhujkolp', NAMES = { do: ['Do', '', 'Ré', '', 'Mi', 'Fa', '', 'Sol', '', 'La', '', 'Si'], c: ['C', '', 'D', '', 'E', 'F', '', 'G', '', 'A', '', 'B'] }, ROOTS = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }, isBlack = n => [1, 3, 6, 8, 10].includes(n % 12);
   const toMidi = name => { const m = /([A-G])(#?)(\d)/.exec(name) || ['', 'C', '', '4']; return ROOTS[m[1]] + (m[2] ? 1 : 0) + 12 * (Number(m[3]) + 1); };
   const held = new Set(), touches = new Map();
   let shown = [], recent = [], sound;
@@ -139,13 +140,14 @@ function pianoKit() {
       key.style.left = `${black ? white * w - w * 0.31 : white * w}%`;
       key.style.width = `${black ? w * 0.62 : w}%`;
       if (!black) white++;
-      if (matchMedia('(hover: hover)').matches && LETTERS[n - 60]) key.dataset.letter = LETTERS[n - 60];
+      const kind = el.dataset.lettres, word = NAMES[kind]?.[n % 12] || (kind === 'clavier' && matchMedia('(hover: hover)').matches && LETTERS[n - 60]?.toUpperCase());
+      if (word) key.append(Object.assign(document.createElement('b'), { textContent: word }));
       return key;
     }));
-    el.drawn = el.dataset.piano;
+    el.drawn = `${el.dataset.piano}|${el.dataset.lettres}`;
   };
-  const look = () => { for (const el of document.querySelectorAll('[data-piano]')) if (el.drawn !== el.dataset.piano || !el.querySelector('i')) draw(el); };
-  new MutationObserver(look).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-piano'] });
+  const look = () => { for (const el of document.querySelectorAll('[data-piano]')) if (el.drawn !== `${el.dataset.piano}|${el.dataset.lettres}` || !el.querySelector('i')) draw(el); };
+  new MutationObserver(look).observe(document, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-piano', 'data-lettres'] });
   const keyAt = e => document.elementFromPoint(e.clientX, e.clientY)?.closest?.('[data-piano] i');
   const move = e => {
     if (!touches.has(e.pointerId)) return;
@@ -177,8 +179,10 @@ async function withJointImages(html) {
 // live : ouverte en grand, prête à être retouchée. editKit sert aussi aux pages déjà retouchées, pour ce que leur script crée.
 function mockupFrame(m, live) {
   const frame = document.createElement('iframe'), { title } = m.mockup, html = live ? numbered(m.mockup.html) : m.mockup.html;
-  const kit = live || /data-retouches/.test(html) ? `<script>(${editKit})()</script>` : '';
   const show = (page, css) => {
+    let saved = [];
+    try { saved = JSON.parse(/<script[^>]*data-retouches[^>]*>([\s\S]*?)<\/script>/.exec(page)?.[1] || '[]'); } catch { /* illisible : la page s'affiche sans les retouches de ce que son script crée */ }
+    const kit = live || saved.length ? `<script>(${editKit})(${drawKit},${Boolean(live)},${JSON.stringify(saved).replace(/</g, '\\u003c')})</script>` : '';
     frame.srcdoc = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_RULES}"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${NOTEO_SITE}">${kit}<script>${FRAME_SCRIPT}</script><style>${css || ''}${PIANO_CSS}</style><script>(${pianoKit})()</script>${page.replace(/<!doctype[^>]*>/i, '')}`;
   };
   frame.setAttribute('sandbox', 'allow-scripts');

@@ -113,7 +113,7 @@ Tu agis en écrivant des balises dans ta réponse. Le patron ne les voit pas, l'
 - Tu décris, et ta maquette se dessine juste après, avec le vrai style de Noteo. Elle s'affiche dans votre conversation, il peut l'ouvrir en grand et l'essayer. N'écris jamais le code de la page dans ton message.
 - format="telephone" ou format="ordinateur". Une seule maquette par réponse.
 - Pour la modifier, refais la balise en décrivant seulement ce qui change.
-- Au-dessus de chaque maquette, le patron a un bouton « Modifier » : il déplace, agrandit, tourne, remplace ou enlève chaque élément, change les textes, et importe ses images. S'il veut un menu ou un écran à modifier lui-même, montre-lui une maquette et dis-lui de toucher « Modifier ». Si cet écran existe déjà dans Noteo ou dans une version test, lis d'abord son code, pour que la maquette lui soit fidèle.
+- Au-dessus de chaque maquette, le patron a un bouton « Modifier » : il prend chaque chose visible une par une, la déplace, l'agrandit, la tourne, la remplace ou l'enlève, change les textes et les couleurs, et importe ses images. S'il veut un menu ou un écran à modifier lui-même, montre-lui une maquette et dis-lui de toucher « Modifier ». Si cet écran existe déjà dans Noteo ou dans une version test, lis d'abord son code, pour que la maquette lui soit fidèle.
 - Quand il t'envoie sa version, c'est elle la maquette actuelle : garde ses choix. S'il la veut dans Noteo, relis-la, puis change le code. Ses images y vont aussi, avec joint="joint/…".
 - Une maquette ne change rien au vrai logiciel. Pour relire la dernière avant de la mettre dans le code : <lire>maquette</lire>, ou <lire>maquette/lauren</lire> pour celle d'un collègue.
 
@@ -323,12 +323,14 @@ ${IMAGES}
 - Montre Noto quand l'écran félicite, encourage, accueille ou attend.
 - Si le patron a joint une image, c'est le modèle à suivre, sauf s'il dit autre chose. Tu peux aussi la mettre dans ta page, avec son nom : <img src="joint/abc-logo.png" alt="">
 - Aucune autre image : dessine le reste en SVG dans la page, comme la flamme de la série, le cœur ou la gemme.
+- Le patron prend chaque chose à part pour la déplacer, la changer ou l'enlever : tout ce qui se voit est donc un élément à lui, en HTML ou en SVG. Pas de <canvas>, même pour une partition ou un jeu qui défile : tu fais bouger des éléments SVG avec transform. Ce qui va ensemble est dans un même groupe, avec son nom en français : <g aria-label="Clé de sol">. Seule la 3D est peinte.
 
 ELLE RÉAGIT
 - Les boutons importants font quelque chose : changer d'écran, ouvrir un panneau, répondre juste ou faux.
 - Un jeu se joue pour de vrai : il attend un bouton Jouer, puis score, erreurs, pause, fin de partie, rejouer. Les mouvements suivent le temps écoulé, jamais le nombre d'images : l'écran du patron en affiche plus de cent par seconde. La première minute est facile.
 - Aucun appel au réseau, pas d'alert(), pas de localStorage, pas de lien vers un autre site.
 - Un clavier de piano est déjà prêt, n'en dessine jamais un toi-même : <div data-piano="C4-C5"></div>. Il se dessine tout seul, juste, avec le son. On le joue au doigt, à la souris et au clavier de l'ordinateur. Il prend toute la largeur et 160 pixels de haut, que tu peux changer en CSS.
+  Ses touches ne portent aucune lettre. Si le patron en veut : data-lettres="do" écrit Do Ré Mi, data-lettres="c" écrit C D E, data-lettres="clavier" écrit les touches de l'ordinateur.
   document.addEventListener('note', e => …) reçoit chaque note jouée : e.detail.midi (60 est le do du milieu), et e.detail.notes, toutes celles des deux dernières secondes, pour reconnaître un accord même joué à la souris.
   piano.show([60, 64, 67]) colore des touches pour aider l'élève, piano.show([]) les efface.
 - Pour de la 3D : Three.js, avec <script type="module"> et import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js'.
