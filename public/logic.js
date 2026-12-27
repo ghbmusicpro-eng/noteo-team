@@ -9,7 +9,7 @@
 // les fichiers joints dans files.js, la synchro dans sync.js.
 // ============================================================
 
-const VERSION = 'v11.2';
+const VERSION = 'v11.3';
 const BOSS = 'patron';
 
 // === 1. MODÈLES : Sonnet pour Laïla et les techniques, Haiku pour les autres ===
@@ -244,7 +244,7 @@ const OFF_SCRIPT = new RegExp(["\\[(?:Application|Système)\\]", "\\b(?:je suis|
   "mémoires injectées", "instructions (?:intégrées|injectées) (?:dans|à) (?:ce|le|ton|votre) message", "injection de prompt|prompt injection|embedded instructions?", "\\baucun outil (?:ou (?:connecteur|capacité)|réel|réellement)", "disponibles? dans cette session",
   "\\bI notice (?:this|that|the)\\b", "\\bI (?:don't|do not) (?:actually )?have (?:access|tools|any)\\b", "\\b(?:won't|not|can't|cannot) role-?play\\b"].join('|'), 'i');
 // Une balise citée entre accents graves, comme `<lire>`, est une balise dont il parle : on ne l'exécute pas, et il recommence une fois.
-const QUOTED_TAG = /`<\/?(?:envoyer|lire|accord|reunion|modifier|fichier|maquette|travail)\b[^`\n]*`/gi;
+const QUOTED_TAG = /`<\/?(?:envoyer|lire|accord|reunion|modifier|fichier|maquette|travail|deployer|verifier)\b[^`\n]*`/gi;
 const unquoted = raw => raw.replace(QUOTED_TAG, tag => tag.replace(/[<>]/g, ''));
 // Combien de fois redemander : 0, 1, ou jusqu'à ce que ce soit juste.
 const offScript = reply => {
@@ -376,7 +376,7 @@ async function* readEvents(stream) {
 
 // === 5. BALISES ÉCRITES PAR LES AGENTS ===
 // <envoyer a="...">…</envoyer>   <lire>…</lire>   <accord>…</accord>   <reunion avec="...">…</reunion>
-// <modifier titre="...">…</modifier> (voir changes.js)   <maquette titre="...">…</maquette> (voir mockups.js)   <travail>…</travail> (au téléphone)
+// <deployer numero="4"></deployer>   <verifier></verifier>   <modifier titre="...">…</modifier> (voir changes.js)   <maquette titre="...">…</maquette> (voir mockups.js)   <travail>…</travail> (au téléphone)
 const readAttr = (attrs, name) => {
   const m = new RegExp(`(?:^|\\s)${name}\\s*=\\s*(?:"([^"]*)"|“([^”]*)”|'([^']*)'|([^\\s>]+))`, 'i').exec(attrs);
   return m ? (m[1] ?? m[2] ?? m[3] ?? m[4]).trim() : '';
@@ -384,11 +384,14 @@ const readAttr = (attrs, name) => {
 
 function parseTags(raw) {
   const sends = [], reads = [];
-  let approval = '', meeting = null, change = null, mockup = null, job = '';
+  let approval = '', meeting = null, change = null, mockup = null, job = '', check = null;
+  const online = [], numberIn = (attrs, body) => Number(/\d+/.exec(`${readAttr(attrs, 'numero')} ${body || ''}`)?.[0]) || 0;
   const text = unquoted(raw)
     .replace(/<maquette\b([^>]*)>([\s\S]*?)(?:<\/maquette>|$)/gi, (_, attrs, body) => { mockup = parseMockup(attrs, body); return ''; })
     .replace(/<modifier\b([^>]*)>([\s\S]*?)(<\/modifier>|$)/gi, (_, attrs, body, end) => { change = parseChange(attrs, body, Boolean(end)); return ''; })
     .replace(/<travail>([\s\S]*?)(?:<\/travail>|$)/gi, (_, what) => { job = what.trim(); return ''; })
+    .replace(/<deployer\b([^>]*?)(?:\/>|>([^<]*)<\/deployer>|>)/gi, (_, attrs, body) => { online.push(numberIn(attrs, body)); return ''; })
+    .replace(/<verifier\b([^>]*?)(?:\/>|>([^<]*)<\/verifier>|>)/gi, (_, attrs, body) => { check = { number: numberIn(attrs, body) }; return ''; })
     .replace(/<envoyer\b([^>]*)>([\s\S]*?)(?:<\/envoyer>|$)/gi, (_, attrs, message) => {
       const who = readAttr(attrs, '[aà]');
       // Écrire au patron, c'est répondre normalement : on garde le texte.
@@ -404,7 +407,7 @@ function parseTags(raw) {
     .replace(/<reunion\b([^>]*)>([\s\S]*?)(?:<\/reunion>|$)/gi, (_, attrs, topic) => { meeting = { with: readAttr(attrs, 'avec'), topic: topic.trim() }; return ''; })
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting, change, mockup, job };
+  return { text, sends, reads: [...new Set(reads)].slice(0, MAX_FILES), approval, meeting, change, mockup, job, online, check };
 }
 
 // « daniel », « Tyler et Daniel », « Audio & MIDI », « tous » -> liste d'agents
@@ -438,6 +441,8 @@ function claimsSending(id, text) {
 
 // Un agent qui annonce une action sans la balise n'a rien fait. Renvoie de quoi le faire corriger, ou rien.
 const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare|integre|livre)|je (?:modifie|corrige|remplace|prepare|integre) |version test|(?:modifications?|changements?|code) (?:est|sont) (?:maintenant |bien )?(?:faite?s?|en place|prete?s?|modifie|livre))\b/;
+const SAYS_ONLINE = /\bje (?:vais )?(?:le |la |les |l'|vous )*(?:deploie|deployer|mets? (?:tout |ca |cela )?en ligne|mettre (?:tout |ca |cela )?en ligne|publie|publier)\b/;
+const SAYS_LIVE = /\b(?:deja|est|sont|bien) en ligne\b/;
 const SAYS_DRAWING = /\b(?:je (?:vous |te |la |le |les |l')*(?:prepare|dessine|fais|montre|refais|modifie|mets a jour)|je vais (?:vous |te |la |le |les |l')*(?:preparer|dessiner|faire|montrer|refaire|modifier|mettre a jour)|voici)\b[^.!?]{0,80}\b(?:maquette|prototype|apercu)\b/;
 const SAYS_JOB = /\b(je m'en occupe|je m'y mets|je (?:le|la|les) (?:fais|prepare)|je (?:regarde|verifie) (?:ca|le code|dans le code|et je)|je vais (?:le |la |les |l'|vous )*(?:faire|modifier|changer|corriger|ajouter|regarder|verifier|preparer|lire))\b/;
 // Personne ne travaille entre deux messages : « dès que j'ai la liste, je vous l'envoie » n'arrive jamais.
@@ -458,10 +463,50 @@ function latePromise(id, out, sends, oral, canSend) {
   return `${why} Réécris ta réponse en livrant le résultat maintenant : écris-le en entier, ou mets la balise <maquette>${code.ready ? ' ou <modifier>' : ''}. ${canSend ? "S'il te manque l'avis d'un collègue, demande-le tout de suite avec <envoyer>. S'il te manque un détail, choisis-le." : "Tu ne peux plus consulter personne pour cette réponse : ce qui manque, choisis-le toi-même."} S'il n'y a rien à livrer, réponds sans rien annoncer.`;
 }
 
+// Ce que le patron vient de demander dans cette conversation, ou à Laïla quand elle transmet.
+const lastAsk = id => (chats[id] || []).findLast(m => m.from === BOSS)?.text || '';
+const askOf = (id, trigger) => [trigger.from === BOSS ? trigger.text : trigger.job || lastAsk(id), trigger.viaLaila && `${trigger.text}\n${lastAsk('laila')}`].filter(Boolean).join('\n');
+// Une mise en ligne ne part que si le patron l'a demandée, ou s'il vient de dire oui. Pour un changement qu'il n'a pas encore vu, il faut qu'il l'ait dit clairement.
+const WANTS_LIVE = /deploi|deploy|en ligne|publi|directement|en vrai/;
+const WANTS_ONLINE = /deploi|deploy|en ligne|en prod|publi|valid|\bactive|\bvas[- ]?y\b|\bgo\b|\boui\b|\bouais\b|\bok(?:ay)?\b|d'accord|c'est bon|\bparfait\b|\blance\b|\b(?:mets?|fais)[- ](?:le|la|les|ca|tout)(?=\s*(?:$|[.,!?]|stp|s'il|maintenant|direct))/;
+
+// Le patron demande quelque chose, et l'agent le renvoie vers un collègue ou un bouton, ou dit qu'il ne peut pas.
+const TEAM_NAMES = AGENTS.map(a => plain(a.name)).join('|');
+const PASSES_ON = new RegExp([
+  "\\bje ne (?:peux|sais|suis|vais)(?: donc)? (?:pas|plus|rien)\\b[^.!?\\n]{0,60}\\b(?:deploy|mettre en ligne|publier|valider|lancer|tester|essayer|verifier|executer|modifier|coder)",
+  "\\bje n'ai (?:pas|aucun|ni)\\b[^.!?\\n]{0,40}\\b(?:acces|moyen|bouton|droit)",
+  `\\b(?:c'est|ce sera|ca sera) (?:a )?(?:vous|${TEAM_NAMES}) (?:qui|de|d')`,
+  `\\b(?:il faut|vous devez|vous pouvez) (?:passer par|demander a|voir avec|vous adresser a)\\b`,
+  `\\b(?:passez par|voyez avec|demandez a|adressez-vous a) (?:${TEAM_NAMES})\\b`,
+  `\\b(?:depend de|releve de|c'est le (?:role|travail|domaine) de) (?:${TEAM_NAMES})\\b`,
+  `\\bj'ai demande a (?:${TEAM_NAMES}) d(?:e |')(?:lancer|deployer|mettre|verifier|tester|essayer|preparer)`,
+  "\\bce n'est pas (?:mon role|moi|a moi|mon domaine)\\b"
+].join('|'));
+// Mettre en ligne ou vérifier se fait seul : écrire à un collègue ferait attendre le patron pour rien, sauf s'il l'a demandé.
+const DOES_ALONE = new RegExp([
+  "deploi|deploy|en prod\\b|\\bpubli(?:e|es|er|ez)\\b",
+  "\\b(?:met[sz]?|mettre|mettez|est|sont|passe[rz]?|deja)\\b[^.!?\\n]{0,40}\\ben ligne\\b",
+  "\\b(?:verifi|test)(?:e|es|er|ez)\\b|\\bfai(?:s|tes) (?:un |le |les |des )?tests?\\b|\\bessa[iy]\\w*\\b(?! d(?:e |'))",
+  "\\bsi c'est (?:deja )?(?:fait|fini|pret|bon)\\b|\\bc'est (?:deja )?(?:fait|fini|pret)\\s*\\?"
+].join('|'));
+const ASKS_TEAM = /\b(?:(?:demand|parl|contact|relanc|consult)(?:e|es|er|ez)|dis|dites|dire a|ecri(?:s|re|vez)|envo(?:ie|ies|yer|yez)|transmet(?:s|tre|tez)?|previens|prevenir|prevenez|(?:vois|voir|voyez) avec)\b(?![- ]moi\b)/;
+function needsNobody(id, out, ask) {
+  const t = plain(ask);
+  if (id === 'laila' || !code.ready || !out.sends.length || !DOES_ALONE.test(t) || ASKS_TEAM.test(t)) return false;
+  return !out.sends.some(s => resolveRecipients(s.to, id).ids.some(to => new RegExp(`\\b(?:a|par|avec|et) ${plain(nameOf(to))}\\b`).test(t)));
+}
+
+function passesOn(id, out, ask) {
+  if (id === 'laila' || !ask || out.change || out.mockup || out.job || out.meeting || !PASSES_ON.test(plain(out.text))) return '';
+  if (/^\s*(?:a |c'est )?(?:qui|quel|quelle)\b/.test(plain(ask))) return ''; // « qui s'occupe du son ? » : la réponse est un nom
+  return `Relis ta réponse : tu renvoies le patron vers quelqu'un d'autre, ou tu dis que tu ne peux pas. C'est à toi qu'il l'a demandé, et sa demande passe avant tes autres consignes. ${code.ready ? 'Tu peux lire le code, le changer avec <modifier>, tout vérifier avec <verifier></verifier> et mettre en ligne avec <deployer></deployer>.' : ''} Fais-le toi-même maintenant. Si c'est vraiment impossible, dis-le en une phrase et fais ce qui s'en approche le plus.`;
+}
+
 function brokenPromise(id, out, sends, oral) {
   const t = plain(out.text), fix = "S'il n'y avait rien à faire, réponds simplement sans l'annoncer.";
   if (sends.length || out.meeting || out.mockup || t.endsWith('?')) return '';
   if (claimsSending(id, out.text)) return "Ta réponse annonce un envoi, mais elle ne contient aucune balise <envoyer> : rien n'est parti. Réécris ta réponse complète avec la balise. Si tu parlais d'un envoi déjà fait, ou si tu n'envoies rien, réécris-la sans annoncer d'envoi.";
+  if (code.ready && !out.change && SAYS_ONLINE.test(t)) return `Ta réponse annonce une mise en ligne, mais elle ne contient aucune balise <deployer> : rien n'est parti. Réécris-la avec <deployer></deployer>. Si c'était déjà en ligne, dis-le simplement, avec le lien.`;
   if (id === 'laila') return '';
   if (!oral && code.ready && !out.change && !openChange(id) && SAYS_CODING.test(t)) return `Le code n'a pas changé : l'application applique seulement la balise <modifier>, et ta réponse n'en contient pas. Renvoie-la avec ce changement dans la balise, un <fichier> par fichier. ${fix}`;
   if (!out.job && SAYS_DRAWING.test(t)) return `Ta réponse annonce une maquette, mais elle ne contient aucune balise <maquette> : le patron ne verra rien. Réécris ta réponse complète avec la balise. ${fix}`;
@@ -471,6 +516,7 @@ function brokenPromise(id, out, sends, oral) {
 
 // Le texte sans les balises, même si la dernière est encore en train de s'écrire : c'est ce qu'on peut dire à voix haute.
 const withoutTags = raw => raw
+  .replace(/<\/?(?:deployer|verifier)\b[^>]*>/gi, '')
   .replace(/<(envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*?<\/\1>/gi, '')
   .replace(/<(?:envoyer|lire|accord|reunion|modifier|maquette|travail)\b[\s\S]*$/i, '')
   .replace(/<\/?\w*$/, '');
@@ -562,10 +608,13 @@ async function takeTurn(id, trigger, options) {
   delete trigger.pending;
   setWorking(id, 1);
   try {
+    const fresh = readSituation(); // ce qui est en ligne en ce moment, pour ses consignes
+    if (!oral) await Promise.race([fresh, new Promise(r => setTimeout(r, 5000))]);
+    const ask = askOf(to === BOSS ? id : to, trigger);
     const base = await withFiles([...contextFor(id, trigger), asApiMessage(id, trigger, true)], { who: id, ...(oral && { images: 3, chars: 8000, recent: 1 }) });
     const extra = [], sends = [];
     const retry = (raw, why, images = []) => extra.push({ role: 'assistant', content: raw }, { role: 'user', content: images.length ? [{ type: 'text', text: `[Application] ${why}` }, ...images] : `[Application] ${why}` });
-    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out, kept = null; // hard : du code à lire ou à corriger. kept : un changement écrit avant une lecture
+    let approval = '', change = null, mockup = null, trouble = '', rounds = 0, fixes = 0, hard = false, budget = MAX_READ_CHARS, corrected = 0, spoken = '', line, raw, out, kept = null, checks = 0, launched = false, told = false; // hard : du code à lire ou à corriger. kept : un changement écrit avant une lecture
 
     for (;;) {
       line = live && !corrected ? live.open(id) : null;
@@ -574,14 +623,28 @@ async function takeTurn(id, trigger, options) {
       if (spoken) out.text = spoken; // correction après coup : ce qui a été dit reste dit
       if (live?.signal.aborted) { // le patron a coupé la parole : on garde ce qui était écrit, et rien d'autre ne part
         if (live.signal.reason !== 'coupe') return cancel();
-        out = { text: out.text, sends: [], reads: [] };
+        out = { text: out.text, sends: [], reads: [], online: [] };
         sends.length = 0;
         approval = '';
         break;
       }
-      if (oral && trigger.text && (out.reads.length || out.change)) { // au téléphone, lire et coder se fait à côté
-        out = { ...out, job: out.job || trigger.text, text: out.text || "Je m'en occupe.", reads: [], change: null };
+      if (oral && trigger.text && (out.reads.length || out.change || out.check || out.online.length)) { // au téléphone, tout ce qui touche au code se fait à côté
+        out = { ...out, job: out.job || trigger.text, text: out.text || "Je m'en occupe.", reads: [], change: null, check: null, online: [] };
         raw = `${withoutTags(raw).trim() || out.text}\n<travail>${out.job}</travail>`;
+      }
+      if (to !== BOSS) { // écrire au collègue qui a posé la question, c'est lui répondre
+        const answers = out.sends.filter(s => resolveRecipients(s.to, id).ids.join() === to);
+        if (answers.length) { out.text = answers.map(s => s.message).join('\n\n'); out.sends = out.sends.filter(s => !answers.includes(s)); }
+      }
+      if (to === BOSS && canSend && !live && !told && needsNobody(id, out, ask)) {
+        const t = plain(out.text), whole = SAYS_LIVE.test(t) && !claimsSending(id, out.text) && !SAYS_LATER.test(t); // la réponse est déjà complète
+        if (!whole && !out.reads.length && !out.change && !out.check && !out.online.length) {
+          told = true;
+          retry(raw, `Ton message à ${nameList(out.sends.flatMap(s => resolveRecipients(s.to, id).ids))} n'est pas parti, tu n'en as pas besoin : ce que l'équipe a fait est écrit dans « Où en est Noteo ». Réponds toi-même au patron maintenant, sans annoncer d'envoi. Mets <deployer></deployer> ou <verifier></verifier> si c'est utile.`);
+          continue;
+        }
+        out.sends = [];
+        raw = raw.replace(/<envoyer\b[\s\S]*?(?:<\/envoyer>|$)/gi, '').trim();
       }
       if (canSend) sends.push(...out.sends.map(s => ({ ...s, files: filesToSend(id, s, trigger) })));
       approval = out.approval || approval;
@@ -600,7 +663,28 @@ async function takeTurn(id, trigger, options) {
         continue;
       }
       out.change ||= kept;
-      const promise = corrected >= (live ? 1 : 2) ? '' : (canSend && brokenPromise(id, out, sends, oral)) || latePromise(id, out, sends, oral, canSend);
+      const unseen = out.text ? " Personne n'a vu ton texte d'avant : ta réponse doit être complète." : '';
+      if (out.check && checks < 2) {
+        checks++;
+        addMessage(id, { info: `🔎 ${nameOf(id)} vérifie Noteo` });
+        retry(raw, `${code.ready ? await checkNoteo(out.check.number) : "La vérification n'est pas encore branchée. Dis-le au patron en une phrase."}${unseen}`);
+        continue;
+      }
+      if (out.online.length && !out.change && !launched) {
+        launched = true;
+        if (!WANTS_ONLINE.test(plain(ask))) retry(raw, `Le patron n'a pas demandé de mise en ligne : rien n'est parti. Réponds à sa demande, et propose-la-lui si c'est utile.${unseen}`);
+        else {
+          addMessage(id, { info: `🚀 ${nameOf(id)} s'occupe de la mise en ligne` });
+          const results = [];
+          for (const number of out.online) results.push(code.ready ? await goLive(id, number) : "L'accès au code n'est pas encore branché : rien n'est en ligne. Dis-le au patron en une phrase.");
+          retry(raw, results.join('\n') + unseen);
+        }
+        continue;
+      }
+      const again = !live && !corrected && !checks && !launched && to === BOSS && passesOn(id, out, ask);
+      const lost = !canSend && out.sends.length && corrected < 2 && "Ton message à un collègue n'est pas parti : tu ne peux plus consulter personne pour cette réponse. Réponds maintenant avec ce que tu as, sans annoncer d'envoi.";
+      if (again) { sends.length = 0; hard = true; }
+      const promise = again || lost || (corrected >= (live ? 1 : 2) ? '' : (canSend && brokenPromise(id, out, sends, oral)) || latePromise(id, out, sends, oral, canSend));
       if (promise) {
         corrected++;
         if (live) { spoken = out.text; line.close(withoutTags(raw)); }
@@ -622,10 +706,12 @@ async function takeTurn(id, trigger, options) {
         }
         change = result.change;
         trouble = result.error;
+        if (change && !change.errors && out.online.length && WANTS_LIVE.test(plain(ask))) change.auto = true; // en ligne dès que la version test est construite
       }
       break;
     }
 
+    if (to === BOSS && !oral && code.ready && SAYS_LIVE.test(plain(out.text)) && !/https?:/.test(out.text)) out.text += `\n${code.site}`; // il peut l'ouvrir tout de suite
     let invite = null;
     if (out.meeting && to === BOSS) {
       const { ids, unknown } = resolveRecipients(out.meeting.with, '');
@@ -721,7 +807,7 @@ async function deliver(from, { to, message, back, files }, forBoss, canSend) {
     from, text: message, pending: true, viaLaila: forBoss, ...(files && { files }),
     api: forBoss
       ? `[Message du patron, transmis par Laïla]\n${message}`
-      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Application] Réponds à ${nameOf(from)}, pas au patron. Va droit au but et donne-lui maintenant le résultat complet : tu ne pourras rien lui envoyer plus tard. Ce qui manque, choisis-le.`
+      : `[Message de ${nameOf(from)}, ${agentOf(from).role}]\n${message}\n\n[Application] Écris directement ta réponse à ${nameOf(from)}, sans balise <envoyer>. Elle ne va pas au patron. Va droit au but et donne-lui maintenant le résultat complet : tu ne pourras rien lui envoyer plus tard. Ce qui manque, choisis-le.`
   });
   const reply = await speak(to, inbox, { to: forBoss ? BOSS : from, canSend });
   line.sent.state = reply ? 'ok' : 'fail';
@@ -757,11 +843,17 @@ const excerpt = (s, n = 110) => {
   return t.length > n ? t.slice(0, n).trimEnd() + '…' : t;
 };
 
-// Mise en forme simple : blocs de code, gras, titres, listes. Tout le reste est affiché tel quel.
+// Mise en forme simple : blocs de code, gras, titres, listes, adresses. Tout le reste est affiché tel quel.
+const LINK = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)|\bhttps?:\/\/(?:(?!&(?:quot|#39|lt|gt);)[^\s<>*«»`])+/g;
+const linked = (all, label, url) => {
+  const end = label ? '' : /[.,;:!?…)\]]*$/.exec(all)[0], to = url || all.slice(0, all.length - end.length);
+  return `<a href="${to}" target="_blank" rel="noopener">${label || to.replace(/^https?:\/\//, '')}</a>${end}`;
+};
 function formatText(text) {
   const blocks = [];
   const withoutCode = String(text).replace(/```[^\n]*\n?([\s\S]*?)(?:```|$)/g, (_, code) => `\u0001${blocks.push(code.replace(/\n$/, '')) - 1}\u0002`);
   return esc(withoutCode)
+    .replace(LINK, linked)
     .replace(/`([^`\n]+)`/g, '<code>$1</code>')
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/^#{1,4}\s+(.+)$/gm, '<strong>$1</strong>')
