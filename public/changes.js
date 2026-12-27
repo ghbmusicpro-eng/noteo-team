@@ -74,7 +74,7 @@ Le site en ligne : ${site.link}. ${last}
 Déjà en ligne, du plus récent au plus ancien :
 ${online.map(c => `- ${c.title} (${whenOf(c.at)})`).join('\n')}
 Versions test, pas encore en ligne : ${waiting.length ? `\n${waiting.map(w => `- n°${w.number}, ${w.title} : ${test[w.preview]}${w.link ? `, ${w.link}` : ''}`).join('\n')}` : 'aucune.'}
-Lis ceci avant de dire ce qui est fait, en ligne ou à déployer. Si ce que le patron demande est déjà en ligne, dis-le en une phrase, avec le lien, sans rien demander à un collègue.`;
+Lis ceci avant de dire ce qui est fait, en ligne ou à déployer. Si ce que le patron demande est déjà en ligne, commence par « C'est déjà fait », dis en une phrase ce qu'il va y trouver, et donne le lien. Ne demande rien à un collègue.`;
 }
 
 // === CE QU'UN AGENT ÉCRIT ===

@@ -442,7 +442,7 @@ function claimsSending(id, text) {
 // Un agent qui annonce une action sans la balise n'a rien fait. Renvoie de quoi le faire corriger, ou rien.
 const SAYS_CODING = /\b(j'ai (?:modifie|change|corrige|ajoute|remplace|prepare|integre|livre)|je (?:modifie|corrige|remplace|prepare|integre) |version test|(?:modifications?|changements?|code) (?:est|sont) (?:maintenant |bien )?(?:faite?s?|en place|prete?s?|modifie|livre))\b/;
 const SAYS_ONLINE = /\bje (?:vais )?(?:le |la |les |l'|vous )*(?:deploie|deployer|mets? (?:tout |ca |cela )?en ligne|mettre (?:tout |ca |cela )?en ligne|publie|publier)\b/;
-const SAYS_LIVE = /\b(?:deja|est|sont|bien) en ligne\b/;
+const SAYS_LIVE = /\b(?:deja|est|sont|bien) (?:en ligne|en prod(?:uction)?|deploye(?:e?s|e)?|publie(?:e?s|e)?)\b/;
 const SAYS_DRAWING = /\b(?:je (?:vous |te |la |le |les |l')*(?:prepare|dessine|fais|montre|refais|modifie|mets a jour)|je vais (?:vous |te |la |le |les |l')*(?:preparer|dessiner|faire|montrer|refaire|modifier|mettre a jour)|voici)\b[^.!?]{0,80}\b(?:maquette|prototype|apercu)\b/;
 const SAYS_JOB = /\b(je m'en occupe|je m'y mets|je (?:le|la|les) (?:fais|prepare)|je (?:regarde|verifie) (?:ca|le code|dans le code|et je)|je vais (?:le |la |les |l'|vous )*(?:faire|modifier|changer|corriger|ajouter|regarder|verifier|preparer|lire))\b/;
 // Personne ne travaille entre deux messages : « dès que j'ai la liste, je vous l'envoie » n'arrive jamais.
