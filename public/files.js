@@ -49,8 +49,8 @@ async function urlOf(f) {
 }
 
 // Le même fichier peut être dans plusieurs conversations : transmis par Laïla, montré à un collègue, vu en réunion.
-const filesIn = m => [...(m.files || []), ...(m.meeting?.log || []).flatMap(l => l.files || [])];
-const everyFile = () => new Map(Object.values(chats).flat().concat({ files: room?.log.flatMap(l => l.files || []) }).flatMap(filesIn).map(f => [f.id, f]));
+const filesIn = m => [...(m.files || []), ...(m.meeting?.log || []).flatMap(l => l.files || []), ...(m.mockup?.imports || [])]; // imports : ses images dans un visuel qu'il a retouché
+const everyFile = () => new Map(Object.values(chats).flat().concat({ files: room?.log.flatMap(l => l.files || []) }).flatMap(m => [...(m.draft?.imports || []), ...filesIn(m)]).map(f => [f.id, f]));
 function changeFile(id, change) {
   for (const [agent, list] of Object.entries(chats)) {
     for (const m of list) {
@@ -175,7 +175,7 @@ async function droppedFiles(data) {
 }
 let dragDepth = 0;
 const hasFiles = e => e.dataTransfer?.types.includes('Files');
-const dropZone = () => (room ? byId('room') : byId('chatPanel'));
+const dropZone = () => (edit?.on ? byId('mock') : room ? byId('room') : byId('chatPanel'));
 window.addEventListener('dragenter', e => { if (hasFiles(e) && whereNow() && ++dragDepth === 1) dropZone().classList.add('dropping'); });
 window.addEventListener('dragleave', e => { if (hasFiles(e) && dragDepth && !--dragDepth) dropZone().classList.remove('dropping'); });
 window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
@@ -184,6 +184,7 @@ window.addEventListener('drop', async e => {
   e.preventDefault(); // sinon le navigateur quitte le site pour ouvrir le fichier
   dragDepth = 0;
   document.querySelectorAll('.dropping').forEach(el => el.classList.remove('dropping'));
+  if (edit?.on) return importImages([...e.dataTransfer.files]); // déposé sur un visuel qu'il retouche
   const where = whereNow(), data = { files: [...e.dataTransfer.files], entries: [...e.dataTransfer.items].map(x => x.webkitGetAsEntry?.()) }; // à lire tout de suite
   if (where) addFiles(await droppedFiles(data), where);
 });
@@ -191,6 +192,7 @@ window.addEventListener('paste', e => {
   const files = [...(e.clipboardData?.files || [])];
   if (!files.length || !whereNow() || e.clipboardData.types.includes('text/plain')) return; // un texte copié depuis Word vient avec son image
   e.preventDefault();
+  if (edit?.on) return importImages(files);
   addFiles(files.map(f => (/^image\.\w+$/.test(f.name) ? new File([f], `capture ${now().replace(':', 'h')}.${f.name.split('.')[1]}`, { type: f.type }) : f)));
 });
 
@@ -482,7 +484,7 @@ async function shareFiles() {
   sharing = true;
   shareDue = false;
   try {
-    for (const f of everyFile().values()) {
+    for (const f of new Map(Object.values(chats).flat().flatMap(filesIn).map(f => [f.id, f])).values()) {
       const parts = Math.ceil(f.size / PART_SIZE), use = fileUse();
       if (isShared(f) || !here.has(f.id) || f.size > SHARED_MAX || use.writes + parts > 600 || use.bytes + f.size > 800000000) continue;
       const bytes = new Uint8Array(await bytesOf(f));

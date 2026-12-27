@@ -3,6 +3,7 @@
 // 1. L'agent répond tout de suite, avec une balise <maquette> qui décrit ce qu'il va montrer.
 // 2. Un deuxième appel au modèle dessine la page, avec le vrai thème et les vraies images de Noteo.
 // La page tourne dans un cadre fermé : elle ne peut ni lire le site, ni envoyer quoi que ce soit.
+// Le patron peut la retoucher lui-même : voir edit.js.
 // ============================================================
 
 const NOTEO_SITE = 'https://project-noteo.vercel.app/'; // les images de Noteo
@@ -15,12 +16,14 @@ function parseMockup(attrs, body) {
 }
 const pageIn = text => /<!doctype html[\s\S]*<\/html>|<html\b[\s\S]*<\/html>/i.exec(text)?.[0] || '';
 
-// La dernière maquette de cette conversation, avant le message donné. Un nouveau sujet repart de zéro.
+// La dernière maquette de cette conversation, avant le message donné : dessinée par l'agent, retouchée ou transférée par le patron,
+// ou celle que le patron vient de citer. Un nouveau sujet repart de zéro.
 function lastMockup(id, before) {
   const list = chats[id] || [], end = before ? list.indexOf(before) : list.length;
-  const part = list.slice(0, end);
-  return part.slice(part.findLastIndex(m => m.topic) + 1).findLast(m => m.mockup?.html);
+  const part = list.slice(0, end), last = part.slice(part.findLastIndex(m => m.topic) + 1).findLast(m => m.mockup?.html || quotedMockup(m));
+  return last?.mockup?.html ? last : last && quotedMockup(last);
 }
+const titleOf = m => (m.from === BOSS && m.mockup.notes ? `Votre version : ${m.mockup.title}` : m.mockup.title);
 
 let theme = null; // le vrai fichier theme.css de Noteo, lu une fois par visite
 const noteoTheme = () => theme ||= fetch(`${REPO_RAW}HEAD/src/ui/theme.css`).then(res => (res.ok ? res.text() : '')).catch(() => '').then(css => { if (!css) theme = null; return css; });
@@ -64,7 +67,7 @@ function mockupRequest(k, old) {
     k.ask && `LA DEMANDE DU PATRON\n« ${k.ask} »`,
     `CE QUE TU VAS MONTRER\n${k.title}\n${k.brief}`,
     `L'ÉCRAN\n${k.format === 'telephone' ? 'Un téléphone' : 'Un ordinateur'}, ${w} sur ${h} pixels.`,
-    old && `TA MAQUETTE ACTUELLE : « ${old.title} »${old.trouble ? `\nElle a une erreur : ${old.trouble}` : ''}\n${old.html}`,
+    old && `${old.notes ? 'LA MAQUETTE ACTUELLE, RETOUCHÉE PAR LE PATRON' : 'TA MAQUETTE ACTUELLE'} : « ${old.title} »${old.trouble ? `\nElle a une erreur : ${old.trouble}` : ''}${old.notes ? `\nCe qu'il a placé ou changé lui-même :\n${old.notes}\nGarde ces choix exactement, sauf s'il te demande autre chose. Dans la page, ils sont dans les styles après --retouche:1${/data-retouches/.test(old.html) ? ', et dans le script data-retouches pour ce que ton script crée : garde-le aussi' : ''}.` : ''}\n${old.html}`,
     `Réponds maintenant par la page elle-même, de <!DOCTYPE html> à </html>${old ? ', ou par les seuls passages qui changent' : ''}. Pas de phrase avant, pas d'annonce : tu n'auras pas d'autre tour pour l'écrire.`
   ].filter(Boolean).join('\n\n');
 }
@@ -171,10 +174,12 @@ async function withJointImages(html) {
   return html;
 }
 
-function mockupFrame(m) {
-  const frame = document.createElement('iframe'), { html, title } = m.mockup;
+// live : ouverte en grand, prête à être retouchée. editKit sert aussi aux pages déjà retouchées, pour ce que leur script crée.
+function mockupFrame(m, live) {
+  const frame = document.createElement('iframe'), { title } = m.mockup, html = live ? numbered(m.mockup.html) : m.mockup.html;
+  const kit = live || /data-retouches/.test(html) ? `<script>(${editKit})()</script>` : '';
   const show = (page, css) => {
-    frame.srcdoc = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_RULES}"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${NOTEO_SITE}"><script>${FRAME_SCRIPT}</script><style>${css || ''}${PIANO_CSS}</style><script>(${pianoKit})()</script>${page.replace(/<!doctype[^>]*>/i, '')}`;
+    frame.srcdoc = `<!DOCTYPE html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${FRAME_RULES}"><meta name="viewport" content="width=device-width,initial-scale=1"><base href="${NOTEO_SITE}">${kit}<script>${FRAME_SCRIPT}</script><style>${css || ''}${PIANO_CSS}</style><script>(${pianoKit})()</script>${page.replace(/<!doctype[^>]*>/i, '')}`;
   };
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.title = title;
@@ -187,7 +192,7 @@ function mockupFrame(m) {
 window.addEventListener('message', e => {
   const frame = [...document.querySelectorAll('iframe[data-frame-of]')].find(f => f.contentWindow === e.source);
   if (frame && e.data?.fermer === true && frame.parentElement === byId('mockStage')) goBack(); // Échap, même quand on est dans la maquette
-  if (!frame || typeof e.data?.maquette !== 'string') return;
+  if (!frame || typeof e.data?.maquette !== 'string' || (edit?.on && edit.frame === frame)) return; // pendant une retouche, son script est arrêté
   for (const [id, list] of Object.entries(chats)) {
     const m = list.find(x => x.key === frame.dataset.frameOf);
     if (!m || m.mockup.trouble) continue;
@@ -199,15 +204,16 @@ window.addEventListener('message', e => {
 
 // === DANS LA CONVERSATION ===
 function renderMockup(id, m) {
-  const k = m.mockup, title = `<strong>${esc(k.title)}</strong>`;
+  const k = m.mockup, title = `<strong>${esc(titleOf(m))}</strong>`, draft = draftSize(m);
   if (k.state === 'dessin') return `<div class="mockup drawing ${k.format}"><div class="mock-view"><span class="dots"><i></i><i></i><i></i></span></div><div class="mock-foot">${title}<span>${esc(nameOf(id))} dessine. Comptez une à deux minutes.</span></div></div>`;
   if (k.state !== 'prete') {
     return `<div class="mockup"><div class="mock-foot">${title}<span class="wrong">${k.state === 'coupee' ? 'Dessin interrompu par la fermeture de la page.' : `La maquette n'a pas pu être dessinée : ${esc(k.why)}.`}</span></div>
       <button type="button" data-mock-again="${m.key}">Réessayer</button></div>`;
   }
-  return `<div class="mockup ${k.format}"><div class="mock-screen"><div class="mock-view" data-mock="${m.key}" data-of="${id}" aria-hidden="true"></div>
+  return `<div class="mockup ${k.format}"><div class="mock-top"><div class="mock-foot">${title}<span>${draft ? 'Vos retouches ne sont pas encore envoyées.' : "Ouvrez-la en grand pour l'essayer."}</span></div>
+    <button type="button" class="mock-edit" data-mock-edit="${m.key}">${svg(ICON.pencil)}${draft ? 'Continuer' : 'Modifier'}</button></div>
+    <div class="mock-screen"><div class="mock-view" data-mock="${m.key}" data-of="${id}" aria-hidden="true"></div>
     <button type="button" class="mock-open" data-mock-open="${m.key}" aria-label="Ouvrir la maquette en grand : ${esc(k.title)}"></button></div>
-    <div class="mock-foot">${title}<span>Ouvrez-la en grand pour l'essayer.</span></div>
     ${k.trouble ? `<span class="wrong">Une partie de cette maquette ne fonctionne pas.</span><button type="button" data-mock-fix="${m.key}">Demander à ${esc(nameOf(id))} de corriger</button>` : ''}</div>`;
 }
 
@@ -233,35 +239,30 @@ function showMockups(box) {
 }
 
 document.getElementById('chatMessages').addEventListener('click', e => {
-  const el = e.target.closest('[data-mock-open],[data-mock-again],[data-mock-fix]');
+  const el = e.target.closest('[data-mock-open],[data-mock-edit],[data-mock-again],[data-mock-fix]');
   if (!el) return;
-  const id = currentAgent.id, { mockOpen, mockAgain, mockFix } = el.dataset, m = chats[id].find(x => x.key === (mockOpen || mockAgain || mockFix));
-  if (mockOpen) openMockup(m);
+  const id = currentAgent.id, { mockOpen, mockEdit, mockAgain, mockFix } = el.dataset, m = chats[id].find(x => x.key === (mockOpen || mockEdit || mockAgain || mockFix));
+  if (mockOpen || mockEdit) openMockup(m, Boolean(mockEdit));
   else if (mockAgain) drawMockup(id, m);
   else bossSays(id, `Une partie de la maquette « ${m.mockup.title} » ne fonctionne pas. Corrigez-la, s'il vous plaît.`);
 });
 
 // === EN GRAND ===
 let mockSize = 'ordinateur';
-function openMockup(m) {
-  byId('mockTitle').textContent = m.mockup.title;
-  byId('mockStage').replaceChildren(mockupFrame(m));
-  mockSize = m.mockup.format;
-  openBox('mock', () => byId('mockStage').replaceChildren());
-  byId('mock').focus();
-  byId('mockStage').firstElementChild.addEventListener('load', e => e.target.focus()); // le clavier de l'ordinateur joue tout de suite
-  fitStage();
-}
-
 // Au téléphone, une maquette de téléphone prend tout l'écran. Sinon, elle garde ses proportions.
 function fitStage() {
   const stage = byId('mockStage'), frame = stage.firstElementChild;
   if (!frame) return;
-  const { w, h } = SCREENS[mockSize], sw = stage.clientWidth, sh = stage.clientHeight;
-  const fill = mockSize === 'telephone' ? sw < 600 : sw >= 1000;
-  const z = fill ? 1 : Math.min(1, sw / w, sh / h);
-  Object.assign(frame.style, { width: `${fill ? sw : w}px`, height: `${fill ? sh : h}px`, transform: `translate(-50%,-50%) scale(${z})` });
-  frame.classList.toggle('framed', !fill);
+  const { w, h } = SCREENS[mockSize], sw = stage.clientWidth, sh = stage.clientHeight, on = Boolean(edit?.on);
+  // Le menu de retouche prend de la place : la page garde la taille qu'elle a sans lui, en plus petit. Sinon tout s'y tasserait.
+  const box = byId('mock'), typing = byId('editPanel').contains(document.activeElement) && document.activeElement.matches('input,textarea'); // le clavier du téléphone non plus ne la change pas
+  if (edit && (!on || !typing)) edit.room = on && edit.room ? { ...edit.room, w: edit.room.w + box.clientWidth - edit.room.bw, h: edit.room.h + box.clientHeight - edit.room.bh, bw: box.clientWidth, bh: box.clientHeight } : { w: sw, h: sh, bw: box.clientWidth, bh: box.clientHeight };
+  const full = on ? edit.room : { w: sw, h: sh };
+  const fill = mockSize === 'telephone' ? full.w < 600 : full.w >= 1000, pw = fill ? full.w : w, ph = fill ? full.h : h;
+  const z = fill && !on ? 1 : Math.min(1, sw / pw, sh / ph);
+  Object.assign(frame.style, { width: `${pw}px`, height: `${ph}px`, transform: `translate(-50%,-50%) scale(${z})` });
+  frame.classList.toggle('framed', !fill || z < 1);
+  if (edit?.on) order('zoom', { k: 1 / z });
   for (const b of byId('mock').querySelectorAll('[data-size]')) b.setAttribute('aria-pressed', b.dataset.size === mockSize);
 }
 new ResizeObserver(fitStage).observe(byId('mockStage'));

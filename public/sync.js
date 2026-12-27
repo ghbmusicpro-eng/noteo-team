@@ -34,7 +34,7 @@ let syncDb = null;
 
 const SYNC_MINUTE = 60000;
 const RELAY_MAX = 250000, VAULT_MAX = 900000;                  // taille d'un envoi, avant compression
-const LOCAL_ONLY = ['shown', 'unfolded', 'pending', 'busy'];   // ne concerne que l'écran de cet appareil
+const LOCAL_ONLY = ['shown', 'unfolded', 'pending', 'busy', 'draft'];   // ne concerne que cet appareil. draft : retouches pas encore envoyées
 const CODE_LETTERS = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';       // sans I, L, O ni U, faciles à confondre
 const newCode = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), x => CODE_LETTERS[x & 31]).join('');
 const cleanCode = text => (/relier=([\w-]+)/.exec(text)?.[1] || text).toUpperCase().replace(/O/g, '0').replace(/[IL]/g, '1').replace(/[^0-9A-Z]/g, '');

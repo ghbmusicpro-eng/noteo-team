@@ -43,6 +43,7 @@
   <div class="chat-area" id="chatArea" hidden>
    <header class="chat-header" id="chatHeader"></header>
    <div class="chat-messages" id="chatMessages"></div>
+   <div class="quoting" id="quoting" hidden></div>
    <div class="tray" id="tray" hidden></div>
    <div class="composer">
     <button type="button" class="add-btn" id="addBtn" aria-haspopup="true" aria-expanded="false" aria-label="Joindre des fichiers" title="Joindre des fichiers"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11.2l-8.3 8.3a5.2 5.2 0 0 1-7.4-7.4l8.6-8.6a3.5 3.5 0 0 1 4.9 4.9l-8.5 8.5a1.7 1.7 0 0 1-2.5-2.5l7.7-7.6"/></svg></button>
@@ -101,8 +102,26 @@
    <button type="button" data-size="telephone" aria-label="Vue téléphone" title="Téléphone"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M11 18.6h2"/></svg></button>
    <button type="button" data-size="ordinateur" aria-label="Vue ordinateur" title="Ordinateur"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8.5 20.5h7M12 16.5v4"/></svg></button>
   </div>
+  <button type="button" class="mock-edit" id="mockEdit"></button>
+  <div class="edit-bar" id="editBar" hidden>
+   <button type="button" class="close" id="editUndo" aria-label="Annuler" title="Annuler"></button>
+   <button type="button" class="close" id="editRedo" aria-label="Rétablir" title="Rétablir"></button>
+   <button type="button" class="mock-edit" id="editTry">Essayer</button>
+  </div>
+  <button type="button" class="mock-edit go" id="editSend" hidden>Envoyer</button>
   <button type="button" class="close" id="mockClose" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
- <div class="mock-stage" id="mockStage"></div>
+ <div class="mock-body">
+  <div class="mock-stage" id="mockStage"></div>
+  <aside class="edit" id="editPanel" aria-label="Modifier le visuel" hidden>
+   <div class="edit-tools" id="editTools"></div>
+   <div class="edit-tabs" id="editTabs"><button type="button" data-tab="ecran">Dans l'écran</button><button type="button" data-tab="ajouter">Ajouter</button></div>
+   <div class="edit-sheet" id="editSheet"></div>
+  </aside>
+ </div>
+</dialog>
+<dialog class="panel" id="forward" aria-labelledby="forwardTitle">
+ <header><h2 id="forwardTitle">Transférer à</h2><button type="button" class="close" id="forwardClose" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
+ <div class="people" id="forwardPeople"></div>
 </dialog>
 <dialog class="view" id="view" aria-labelledby="viewTitle" tabindex="-1">
  <header><h2 id="viewTitle"></h2><button type="button" class="close" id="viewSave" aria-label="Récupérer ce fichier" title="Récupérer ce fichier"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></svg></button><button type="button" class="close" id="viewClose" aria-label="Fermer"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>
@@ -129,6 +148,9 @@
 <script src="/changes.js"></script>
 <script src="/files.js"></script>
 <script src="/mockups.js"></script>
+<script src="/editkit.js"></script>
+<script src="/edit.js"></script>
+<script src="/reply.js"></script>
 <script src="/room.js"></script>
 <script src="/sync.js"></script>
 </body>
